@@ -354,6 +354,7 @@ struct SettingsView: View {
     @ObservedObject var aiAdvisor = AIProcessAdvisor.shared
     @StateObject private var prefsVM = GuardPreferencesViewModel()
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra: Bool = true
+    @AppStorage("showDockIcon") private var showDockIcon: Bool = true
 
     var body: some View {
         ScrollView {
@@ -392,13 +393,26 @@ struct SettingsView: View {
     }
 
     private var menuBarSection: some View {
-        settingGroup("菜单栏与网速") {
-            settingRow("内存守护图标") {
+        settingGroup("菜单栏、Dock 与网速") {
+            settingRow("菜单栏图标") {
                 Toggle("", isOn: Binding(
                     get: { showMenuBarExtra },
                     set: { val in
                         showMenuBarExtra = val
                         NotificationCenter.default.post(name: .toggleMenuBarExtraChanged, object: nil)
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+            Divider()
+            settingRow("Dock 栏图标") {
+                Toggle("", isOn: Binding(
+                    get: { showDockIcon },
+                    set: { val in
+                        showDockIcon = val
+                        NotificationCenter.default.post(name: .toggleDockIconChanged, object: nil)
                     }
                 ))
                 .labelsHidden()

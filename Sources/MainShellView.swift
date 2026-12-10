@@ -48,6 +48,7 @@ struct MainStorageSuiteView: View {
     @ObservedObject var iconTheme = AppIconThemeManager.shared
     @ObservedObject var advisor = AIProcessAdvisor.shared
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra: Bool = true
+    @AppStorage("showDockIcon") private var showDockIcon: Bool = true
 
     var body: some View {
         HStack(spacing: 0) {
@@ -126,19 +127,38 @@ struct MainStorageSuiteView: View {
 
             Divider().padding(.horizontal, 12)
 
-            VStack(alignment: .leading, spacing: 6) {
-                Toggle(isOn: Binding(
-                    get: { showMenuBarExtra },
-                    set: { val in
-                        showMenuBarExtra = val
-                        NotificationCenter.default.post(name: .toggleMenuBarExtraChanged, object: nil)
-                    }
-                )) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
                     Text("菜单栏图标")
                         .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { showMenuBarExtra },
+                        set: { val in
+                            showMenuBarExtra = val
+                            NotificationCenter.default.post(name: .toggleMenuBarExtraChanged, object: nil)
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                 }
-                .toggleStyle(.switch)
-                .controlSize(.small)
+
+                HStack {
+                    Text("Dock 栏图标")
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { showDockIcon },
+                        set: { val in
+                            showDockIcon = val
+                            NotificationCenter.default.post(name: .toggleDockIconChanged, object: nil)
+                        }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)

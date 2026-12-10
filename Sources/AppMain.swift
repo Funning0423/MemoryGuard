@@ -140,6 +140,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if UserDefaults.standard.object(forKey: "showMenuBarExtra") == nil {
             UserDefaults.standard.set(true, forKey: "showMenuBarExtra")
         }
+        if UserDefaults.standard.object(forKey: "showDockIcon") == nil {
+            UserDefaults.standard.set(true, forKey: "showDockIcon")
+        }
+        installMainMenu()
         AppIconThemeManager.shared.start()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             StorageQuickSnapshotCache.shared.warmIfNeeded()
@@ -147,6 +151,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(syncMenuBarItem),
             name: .toggleMenuBarExtraChanged, object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(syncDockActivationPolicy),
+            name: .toggleDockIconChanged, object: nil
         )
         NetworkSpeedEngine.shared.onMenuBarTitleNeedsUpdate = { [weak self] in
             self?.refreshStatusBarAppearance(sampleMemory: false)
@@ -196,11 +204,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 object: nil
             )
             syncMenuBarItem()
+            syncDockActivationPolicy()
             GitHubAutoUpdater.shared.checkIfDue()
             if args.contains("--launched-at-login") {
-                NSApp.setActivationPolicy(.accessory)
+                // Keep quiet on login without opening main window; Dock icon follows user preference.
             } else if args.contains("--menu-only") {
-                NSApp.setActivationPolicy(.accessory)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                     self?.togglePopover(nil)
                 }
@@ -222,20 +230,91 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private var hasAnyMenuBarItemEnabled: Bool {
-        UserDefaults.standard.bool(forKey: "showMenuBarExtra") || NetworkSpeedEngine.shared.showMenuBarSpeed
+        let net = NetworkSpeedEngine.shared
+        let wantSpeed = net.showMenuBarSpeed && (net.showDownloadInMenu || net.showUploadInMenu)
+        return UserDefaults.standard.bool(forKey: "showMenuBarExtra") || wantSpeed
+    }
+
+    private var showDockIconEnabled: Bool {
+        if UserDefaults.standard.object(forKey: "showDockIcon") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "showDockIcon")
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         if isBannerOnlyProcess { return false }
-        return !hasAnyMenuBarItemEnabled
+        return !hasAnyMenuBarItemEnabled && !showDockIconEnabled
     }
 
     func windowWillClose(_ notification: Notification) {
-        if hasAnyMenuBarItemEnabled {
-            NSApp.setActivationPolicy(.accessory)
-        } else {
+        if isBannerOnlyProcess { return }
+        if !hasAnyMenuBarItemEnabled && !showDockIconEnabled {
             NSApp.terminate(nil)
+        } else {
+            syncDockActivationPolicy()
         }
+    }
+
+    @objc private func syncDockActivationPolicy() {
+        guard !isBannerOnlyProcess else { return }
+        let wantDock = showDockIconEnabled
+        if !wantDock && !hasAnyMenuBarItemEnabled {
+            UserDefaults.standard.set(true, forKey: "showMenuBarExtra")
+            syncMenuBarItem()
+        }
+
+        let wasMainVisible = (mainWindow?.isVisible == true)
+        let targetPolicy: NSApplication.ActivationPolicy = wantDock ? .regular : .accessory
+        if NSApp.activationPolicy() != targetPolicy {
+            NSApp.setActivationPolicy(targetPolicy)
+            if wantDock {
+                AppIconThemeManager.shared.applyCurrentTheme(forceBundleWrite: false)
+            }
+        }
+        if wasMainVisible, let win = mainWindow {
+            DispatchQueue.main.async {
+                win.orderFrontRegardless()
+                win.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        mainMenu.addItem(appMenuItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "偏好设置…", action: #selector(openPreferencesFromMenu), keyEquivalent: ",")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏内存守护", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出内存守护", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+
+        let fileMenuItem = NSMenuItem()
+        mainMenu.addItem(fileMenuItem)
+        let fileMenu = NSMenu(title: "窗口")
+        fileMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        fileMenuItem.submenu = fileMenu
+
+        let editMenuItem = NSMenuItem()
+        mainMenu.addItem(editMenuItem)
+        let editMenu = NSMenu(title: "编辑")
+        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenuItem.submenu = editMenu
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func openPreferencesFromMenu() {
+        showMainWindow(initialTab: .settings)
     }
 
     @objc private func syncMenuBarItem() {
@@ -284,6 +363,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         if !wantShield && !wantSpeed {
             menuPanelController.close()
+            if !isBannerOnlyProcess && !showDockIconEnabled {
+                UserDefaults.standard.set(true, forKey: "showDockIcon")
+                syncDockActivationPolicy()
+            }
         } else {
             refreshStatusBarAppearance(sampleMemory: true)
         }
@@ -388,8 +471,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let tab = initialTab {
             NavigationState.shared.selectedTab = tab
         }
-        NSApp.setActivationPolicy(.regular)
+        syncDockActivationPolicy()
         if let win = mainWindow {
+            win.orderFrontRegardless()
             win.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -407,6 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.contentView = NSHostingView(rootView: MainStorageSuiteView(historyVM: sharedHistoryVM))
+        win.orderFrontRegardless()
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.mainWindow = win

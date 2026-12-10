@@ -1049,4 +1049,5 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
 
 extension Notification.Name {
     static let toggleMenuBarExtraChanged = Notification.Name("toggleMenuBarExtraChanged")
+    static let toggleDockIconChanged = Notification.Name("toggleDockIconChanged")
 }

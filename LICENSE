@@ -1,21 +1,33 @@
-MIT License
+Non-Commercial License (Personal & Educational Use Only)
 
 Copyright (c) 2026 Funning0423
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Scope of Authorship
+This license applies strictly to the original source code, scripts, configuration
+files, and documentation authored by Funning0423 in this repository (the "Author Work").
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+2. Permitted Use
+Permission is hereby granted, free of charge, to any individual to view, download,
+compile, and use the Author Work solely for personal learning, research, evaluation,
+and non-commercial purposes, provided that this copyright and license notice is
+preserved in all copies or substantial portions of the Author Work.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+3. Commercial Use Prohibited
+Without prior express written authorization from Funning0423, you may NOT use the
+Author Work (in whole or in part, whether original, modified, or compiled/packaged)
+for any direct or indirect commercial purpose, including but not limited to:
+- Selling, sublicensing, renting, or distributing for a fee;
+- Integrating into commercial products, paid apps, or commercial SaaS/services;
+- Using in paid training courses or commercial redistribution;
+- Removing or obscuring authorship and license notices for redistribution.
+
+4. Third-Party Components & Assets
+This repository uses Apple macOS system frameworks and optionally connects to user-configured third-party OpenAI-compatible APIs (e.g., OpenAI, DeepSeek, Ollama). All third-party trademarks, APIs, and services belong to their respective owners. Nothing in this license claims ownership over third-party components.
+
+5. Disclaimer of Warranty & Limitation of Liability
+THE SOFTWARE AND DOCUMENTATION ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHOR
+BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.

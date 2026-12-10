@@ -137,11 +137,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var cachedRingRatio: Double = 0.55
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if UserDefaults.standard.object(forKey: "showMenuBarExtra") == nil {
-            UserDefaults.standard.set(true, forKey: "showMenuBarExtra")
+        let defaults = UserDefaults.standard
+        let guardCfgPath = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/macos-cleaner-skill/guard_config.json").path
+        let isFirstEverLaunch = !defaults.bool(forKey: "mg_has_completed_initial_launch")
+            && defaults.object(forKey: "mg_last_bundle_icon_theme") == nil
+            && defaults.object(forKey: "mg_last_update_check_ts") == nil
+            && !FileManager.default.fileExists(atPath: guardCfgPath)
+        defaults.set(true, forKey: "mg_has_completed_initial_launch")
+
+        if defaults.object(forKey: "showMenuBarExtra") == nil {
+            defaults.set(true, forKey: "showMenuBarExtra")
         }
-        if UserDefaults.standard.object(forKey: "showDockIcon") == nil {
-            UserDefaults.standard.set(true, forKey: "showDockIcon")
+        if defaults.object(forKey: "showDockIcon") == nil {
+            defaults.set(true, forKey: "showDockIcon")
         }
         installMainMenu()
         AppIconThemeManager.shared.start()
@@ -206,15 +215,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             syncMenuBarItem()
             syncDockActivationPolicy()
             GitHubAutoUpdater.shared.checkIfDue()
-            if args.contains("--launched-at-login") {
-                // Keep quiet on login without opening main window; Dock icon follows user preference.
+            if args.contains("--launched-at-login") || args.contains("--background") {
+                // Silent background resident mode (login / update / reinstall)
             } else if args.contains("--menu-only") {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                     self?.togglePopover(nil)
                 }
+            } else if args.contains("--history") {
+                showMainWindow(initialTab: .history)
+            } else if args.contains("--open-main") || isFirstEverLaunch {
+                showMainWindow(initialTab: .dashboard)
+                if args.contains("--open-menu") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                        self?.togglePopover(nil)
+                    }
+                }
             } else {
-                let initTab: MainNavTab = args.contains("--history") ? .history : .dashboard
-                showMainWindow(initialTab: initTab)
+                // Already installed before: stay quietly in background on update/reinstall/restart
                 if args.contains("--open-menu") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
                         self?.togglePopover(nil)
@@ -225,7 +242,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { showMainWindow(initialTab: nil) }
+        if mainWindow?.isVisible != true {
+            showMainWindow(initialTab: nil)
+        } else if let win = mainWindow {
+            win.orderFrontRegardless()
+            win.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
         return true
     }
 
@@ -245,12 +268,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return !hasAnyMenuBarItemEnabled && !showDockIconEnabled
     }
 
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if isBannerOnlyProcess { return true }
+        if !hasAnyMenuBarItemEnabled && !showDockIconEnabled {
+            NSApp.terminate(nil)
+            return true
+        }
+        sender.orderOut(nil)
+        return false
+    }
+
     func windowWillClose(_ notification: Notification) {
         if isBannerOnlyProcess { return }
         if !hasAnyMenuBarItemEnabled && !showDockIconEnabled {
             NSApp.terminate(nil)
-        } else {
-            syncDockActivationPolicy()
         }
     }
 
@@ -264,17 +295,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let wasMainVisible = (mainWindow?.isVisible == true)
         let targetPolicy: NSApplication.ActivationPolicy = wantDock ? .regular : .accessory
-        if NSApp.activationPolicy() != targetPolicy {
+        let policyChanged = (NSApp.activationPolicy() != targetPolicy)
+        if policyChanged {
             NSApp.setActivationPolicy(targetPolicy)
             if wantDock {
                 AppIconThemeManager.shared.applyCurrentTheme(forceBundleWrite: false)
             }
-        }
-        if wasMainVisible, let win = mainWindow {
-            DispatchQueue.main.async {
-                win.orderFrontRegardless()
-                win.makeKeyAndOrderFront(nil)
-                NSApp.activate(ignoringOtherApps: true)
+            if wasMainVisible, let win = mainWindow {
+                DispatchQueue.main.async {
+                    guard win.isVisible else { return }
+                    win.orderFrontRegardless()
+                    win.makeKeyAndOrderFront(nil)
+                    NSApp.activate(ignoringOtherApps: true)
+                }
             }
         }
     }

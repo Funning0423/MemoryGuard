@@ -17,6 +17,8 @@ struct ScannedJunkItem: Identifiable {
 final class SmartCleanViewModel: ObservableObject {
     @Published var items: [ScannedJunkItem] = []
     @Published var selectedIds: Set<String> = []
+    @Published var expandedCategories: Set<String> = []
+    @Published var permissionSkippedCount: Int = 0
     @Published var isScanning: Bool = false
     @Published var isCleaning: Bool = false
     @Published var deepScanMode: Bool = true
@@ -46,6 +48,22 @@ final class SmartCleanViewModel: ObservableObject {
         selectedIds = safeSet
     }
 
+    func toggleCategoryExpanded(_ catKey: String) {
+        if expandedCategories.contains(catKey) {
+            expandedCategories.remove(catKey)
+        } else {
+            expandedCategories.insert(catKey)
+        }
+    }
+
+    func toggleExpandAll(allCategoryKeys: [String]) {
+        if expandedCategories.count == allCategoryKeys.count {
+            expandedCategories.removeAll()
+        } else {
+            expandedCategories = Set(allCategoryKeys)
+        }
+    }
+
     func toggleCategoryGroup(_ group: [ScannedJunkItem]) {
         let unlocked = group.filter { !($0.running && $0.strictGuard) }
         let allSelected = !unlocked.isEmpty && unlocked.allSatisfy { selectedIds.contains($0.id) }
@@ -70,9 +88,11 @@ final class SmartCleanViewModel: ObservableObject {
             let outData = Self.execPython(args: [sp, "scan", "--categories", cats, "--min-mb", minMB, "--json"])
             var parsed: [ScannedJunkItem] = []
             var autoSel: Set<String> = []
+            var permSkipped = 0
             if let data = outData,
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let arr = obj["items"] as? [[String: Any]] {
+                permSkipped = (obj["permission_skipped_count"] as? NSNumber)?.intValue ?? 0
                 for it in arr {
                     let tier = (it["tier"] as? String) ?? "L2"
                     let act = (it["action_type"] as? String) ?? ""
@@ -108,6 +128,8 @@ final class SmartCleanViewModel: ObservableObject {
             DispatchQueue.main.async {
                 self?.items = parsed
                 self?.selectedIds = autoSel
+                self?.expandedCategories = []
+                self?.permissionSkippedCount = permSkipped
                 self?.isScanning = false
             }
         }
@@ -207,7 +229,7 @@ struct SmartCleanView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 10) {
                         if let note = vm.bannerNote {
                             Text("✓ \(note)")
                                 .font(.system(size: 12, weight: .medium))
@@ -216,8 +238,29 @@ struct SmartCleanView: View {
                                 .padding(.vertical, 8)
                                 .background(RoundedRectangle(cornerRadius: 9).fill(Color.green.opacity(0.1)))
                         }
-                        ForEach(sortedCategoryGroups, id: \.0) { (_, catTitle, icon, group, sum) in
-                            categorySection(title: catTitle, icon: icon, group: group, sum: sum)
+                        if vm.permissionSkippedCount > 0 {
+                            HStack(spacing: 8) {
+                                Image(systemName: "lock.shield")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.orange)
+                                Text("有 \(vm.permissionSkippedCount) 个受系统保护沙盒目录（如微信/企业微信容器深层缓存）未授权读取")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("开启完全磁盘访问…") {
+                                    if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                                        NSWorkspace.shared.open(u)
+                                    }
+                                }
+                                .controlSize(.mini)
+                                .fixedSize()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.orange.opacity(0.08)))
+                        }
+                        ForEach(sortedCategoryGroups, id: \.0) { (catKey, catTitle, icon, group, sum) in
+                            categorySection(catKey: catKey, title: catTitle, icon: icon, group: group, sum: sum)
                         }
                     }
                     .padding(20)
@@ -258,6 +301,17 @@ struct SmartCleanView: View {
             .fixedSize()
             .disabled(vm.isScanning || vm.isCleaning)
 
+            let allKeys = sortedCategoryGroups.map { $0.0 }
+            let allExpanded = !allKeys.isEmpty && vm.expandedCategories.count == allKeys.count
+            Button(allExpanded ? "全部收起" : "全部展开") {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    vm.toggleExpandAll(allCategoryKeys: allKeys)
+                }
+            }
+            .controlSize(.small)
+            .fixedSize()
+            .disabled(vm.items.isEmpty || vm.isScanning || vm.isCleaning)
+
             Button("仅选安全项") { vm.selectOnlySafeItems() }
                 .controlSize(.small)
                 .fixedSize()
@@ -287,9 +341,9 @@ struct SmartCleanView: View {
     }
 
     private var summarySubtitle: String {
-        let selStr = "已勾选 \(vm.selectedIds.count) 项（预计释放 \(ByteFmt.string(vm.selectedTotalBytes))）"
+        let selStr = "已选 \(vm.selectedIds.count) 项（预计释放 \(ByteFmt.string(vm.selectedTotalBytes))）"
         if vm.unselectedReviewBytes > 10_485_760 {
-            return "\(selStr) · 另有 \(ByteFmt.string(vm.unselectedReviewBytes)) 待确认大项可按需勾选"
+            return "\(selStr) · 待确认 \(ByteFmt.string(vm.unselectedReviewBytes))"
         }
         return selStr
     }
@@ -317,103 +371,179 @@ struct SmartCleanView: View {
 }
 
 extension SmartCleanView {
-    func categorySection(title: String, icon: String, group: [ScannedJunkItem], sum: Int64) -> some View {
+    private func shortPreviewSummary(for group: [ScannedJunkItem], selectedCount: Int, selectedBytes: Int64) -> String {
+        let topNames = group.prefix(3).map { item -> String in
+            let parts = item.title.components(separatedBy: " · ")
+            let core = parts.count > 1 ? parts[1] : item.title
+            return core.components(separatedBy: "/").first ?? core
+        }
+        var seen: [String] = []
+        for n in topNames where !seen.contains(n) { seen.append(n) }
+        let sample = seen.joined(separator: "、")
+        let selPart = selectedCount > 0 ? "已选 \(selectedCount) 项 (\(ByteFmt.compact(selectedBytes)))" : "默认未勾选（点击展开核对）"
+        return sample.isEmpty ? selPart : "\(selPart) · 含 \(sample)"
+    }
+
+    func categorySection(catKey: String, title: String, icon: String, group: [ScannedJunkItem], sum: Int64) -> some View {
+        let isExpanded = vm.expandedCategories.contains(catKey)
         let unlocked = group.filter { !($0.running && $0.strictGuard) }
-        let allSel = !unlocked.isEmpty && unlocked.allSatisfy { vm.selectedIds.contains($0.id) }
+        let selectedInGroup = group.filter { vm.selectedIds.contains($0.id) }
+        let selectedBytesInGroup = selectedInGroup.reduce(0) { $0 + $1.sizeBytes }
+        let anySelected = !selectedInGroup.isEmpty
+        let hasReviewItems = group.contains { !$0.quickEligible }
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 12)).foregroundStyle(Color.accentColor)
-                Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.secondary)
-                Spacer()
-                if !unlocked.isEmpty {
-                    Button(allSel ? "取消本组" : "全选本组") {
-                        vm.toggleCategoryGroup(group)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 11) {
+                Toggle("", isOn: Binding(
+                    get: { anySelected },
+                    set: { _ in vm.toggleCategoryGroup(group) }
+                ))
+                .labelsHidden()
+                .disabled(unlocked.isEmpty)
+
+                HStack(spacing: 11) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 12)
+
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.12))
+                            .frame(width: 30, height: 30)
+                        Image(systemName: icon)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.trailing, 8)
-                }
-                Text(ByteFmt.string(sum))
-                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.primary)
-            }
 
-            VStack(spacing: 0) {
-                ForEach(Array(group.enumerated()), id: \.element.id) { idx, it in
-                    let locked = it.running && it.strictGuard
-                    let needsReview = !it.quickEligible
-                    HStack(spacing: 10) {
-                        Toggle("", isOn: Binding(
-                            get: { vm.selectedIds.contains(it.id) },
-                            set: { on in
-                                if on { vm.selectedIds.insert(it.id) } else { vm.selectedIds.remove(it.id) }
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        HStack(spacing: 6) {
+                            Text(title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text("\(group.count) 项")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                            if hasReviewItems {
+                                Text("含需确认项")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.orange.opacity(0.12)))
                             }
-                        ))
-                        .labelsHidden()
-                        .disabled(locked)
+                        }
+                        Text(shortPreviewSummary(for: group, selectedCount: selectedInGroup.count, selectedBytes: selectedBytesInGroup))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
 
-                        VStack(alignment: .leading, spacing: 2.5) {
-                            HStack(spacing: 6) {
-                                Text(it.title)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .lineLimit(1)
-                                if locked {
-                                    Text("运行保护中")
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(.orange)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.orange.opacity(0.12)))
-                                } else if needsReview {
-                                    Text("需确认")
-                                        .font(.system(size: 10, weight: .semibold))
-                                        .foregroundStyle(.orange)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1)
-                                        .background(Capsule().fill(Color.orange.opacity(0.13)))
+                    Spacer(minLength: 8)
+
+                    VStack(alignment: .trailing, spacing: 1.5) {
+                        Text(ByteFmt.string(sum))
+                            .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(sum >= 1_073_741_824 ? Color.orange : .primary)
+                        Text(isExpanded ? "点击收起" : "点击展开明细")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        vm.toggleCategoryExpanded(catKey)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+
+            if isExpanded {
+                Divider().padding(.leading, 14)
+                VStack(spacing: 0) {
+                    ForEach(Array(group.enumerated()), id: \.element.id) { idx, it in
+                        let locked = it.running && it.strictGuard
+                        let needsReview = !it.quickEligible
+                        HStack(spacing: 10) {
+                            Toggle("", isOn: Binding(
+                                get: { vm.selectedIds.contains(it.id) },
+                                set: { on in
+                                    if on { vm.selectedIds.insert(it.id) } else { vm.selectedIds.remove(it.id) }
+                                }
+                            ))
+                            .labelsHidden()
+                            .disabled(locked)
+
+                            VStack(alignment: .leading, spacing: 2.5) {
+                                HStack(spacing: 6) {
+                                    Text(it.title)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .lineLimit(1)
+                                    if locked {
+                                        Text("运行保护中")
+                                            .font(.system(size: 9.5, weight: .medium))
+                                            .foregroundStyle(.orange)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Capsule().fill(Color.orange.opacity(0.12)))
+                                    } else if needsReview {
+                                        Text("需确认")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .foregroundStyle(.orange)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1)
+                                            .background(Capsule().fill(Color.orange.opacity(0.13)))
+                                    }
+                                }
+                                if needsReview && !it.note.isEmpty {
+                                    Text(it.note)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                if let tp = it.targetPath {
+                                    Text(tp)
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.tertiary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
                                 }
                             }
-                            if needsReview && !it.note.isEmpty {
-                                Text(it.note)
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
+
+                            Spacer(minLength: 8)
+
+                            Text(it.id == "dev_pnpm" ? "按引用裁剪" : ByteFmt.string(it.sizeBytes))
+                                .font(.system(size: 12, weight: it.sizeBytes >= 209_715_200 ? .semibold : .medium, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(it.sizeBytes >= 524_288_000 ? Color.orange : .secondary)
+
                             if let tp = it.targetPath {
-                                Text(tp)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.tertiary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
+                                Button(action: { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: tp) }) {
+                                    Image(systemName: "folder").font(.system(size: 11.5))
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .help("在访达中定位预览")
                             }
                         }
-
-                        Spacer(minLength: 8)
-
-                        Text(it.id == "dev_pnpm" ? "按引用裁剪" : ByteFmt.string(it.sizeBytes))
-                            .font(.system(size: 12.5, weight: it.sizeBytes >= 209_715_200 ? .semibold : .medium, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(it.sizeBytes >= 524_288_000 ? Color.orange : .secondary)
-
-                        if let tp = it.targetPath {
-                            Button(action: { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: tp) }) {
-                                Image(systemName: "folder").font(.system(size: 11.5))
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                            .help("在访达中定位预览")
-                        }
+                        .padding(.leading, 40)
+                        .padding(.trailing, 14)
+                        .padding(.vertical, 8)
+                        if idx < group.count - 1 { Divider().padding(.leading, 64) }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8.5)
-                    if idx < group.count - 1 { Divider().padding(.leading, 38) }
                 }
+                .background(Color.primary.opacity(0.018))
             }
-            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.primary.opacity(0.025)))
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
         }
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.03)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
     }
 }

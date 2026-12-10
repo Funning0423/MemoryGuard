@@ -1,12 +1,17 @@
 import AppKit
+import Darwin
 import SwiftUI
 
 struct LaunchAgentEntry: Identifiable {
     let id: String
+    let scopeTitle: String
+    let isSystemScope: Bool
     let label: String
     let plistURL: URL
     let programSummary: String
     let isLoaded: Bool
+    let runningPid: pid_t?
+    let footprintBytes: Int64
     let isSelfGuard: Bool
 }
 
@@ -17,37 +22,72 @@ final class PerformanceViewModel: ObservableObject {
 
     func loadLaunchAgents() {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents")
+            let home = FileManager.default.homeDirectoryForCurrentUser
             let fm = FileManager.default
-            guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { return }
+            let roots: [(String, URL, Bool)] = [
+                ("用户自启动 (~/Library/LaunchAgents)", home.appendingPathComponent("Library/LaunchAgents"), false),
+                ("系统全局代理 (/Library/LaunchAgents)", URL(fileURLWithPath: "/Library/LaunchAgents"), true),
+                ("系统后台守护 (/Library/LaunchDaemons)", URL(fileURLWithPath: "/Library/LaunchDaemons"), true)
+            ]
 
             let loadedOut = Self.runCmd("/bin/launchctl", ["list"])
-            var loadedSet: Set<String> = []
+            var loadedPidMap: [String: pid_t?] = [:]
             for line in loadedOut.split(whereSeparator: \.isNewline) {
                 let cols = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-                if let last = cols.last { loadedSet.insert(String(last)) }
+                guard cols.count >= 3 else { continue }
+                let label = String(cols[2])
+                if label == "Label" { continue }
+                let pidVal = pid_t(cols[0])
+                loadedPidMap[label] = pidVal
             }
 
             var list: [LaunchAgentEntry] = []
-            for url in files where url.pathExtension == "plist" {
-                guard let dict = NSDictionary(contentsOf: url) as? [String: Any] else { continue }
-                let label = (dict["Label"] as? String) ?? url.deletingPathExtension().lastPathComponent
-                var prog = (dict["Program"] as? String) ?? ""
-                if prog.isEmpty, let args = dict["ProgramArguments"] as? [String], let first = args.first {
-                    prog = args.count > 1 ? "\(first) \(args[1])" : first
+            for (scopeLabel, dir, isSys) in roots {
+                guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+                for url in files where url.pathExtension == "plist" {
+                    guard let dict = NSDictionary(contentsOf: url) as? [String: Any] else { continue }
+                    let label = (dict["Label"] as? String) ?? url.deletingPathExtension().lastPathComponent
+                    if label.hasPrefix("com.apple.") { continue }
+                    var prog = (dict["Program"] as? String) ?? ""
+                    if prog.isEmpty, let args = dict["ProgramArguments"] as? [String], let first = args.first {
+                        prog = args.count > 1 ? "\(first) \(args[1])" : first
+                    }
+                    let isLoaded = loadedPidMap.keys.contains(label)
+                    let pidOpt = loadedPidMap[label] ?? nil
+                    let memBytes: Int64 = (pidOpt != nil && pidOpt! > 0) ? Self.pidFootprint(pidOpt!) : 0
+
+                    list.append(LaunchAgentEntry(
+                        id: url.path, scopeTitle: scopeLabel, isSystemScope: isSys,
+                        label: label, plistURL: url, programSummary: prog,
+                        isLoaded: isLoaded, runningPid: pidOpt, footprintBytes: memBytes,
+                        isSelfGuard: label.hasSuffix(".disk-guard") || label.hasSuffix(".macos-disk-guard") || label == "com.funning0423.memory-guard.login"
+                    ))
                 }
-                list.append(LaunchAgentEntry(
-                    id: url.path, label: label, plistURL: url,
-                    programSummary: prog, isLoaded: loadedSet.contains(label),
-                    isSelfGuard: label.hasSuffix(".disk-guard") || label.hasSuffix(".macos-disk-guard") || label == "com.funning0423.memory-guard.login"
-                ))
             }
-            list.sort { ($0.isLoaded ? 0 : 1, $0.label) < ($1.isLoaded ? 0 : 1, $1.label) }
+            list.sort {
+                if $0.isLoaded != $1.isLoaded { return $0.isLoaded && !$1.isLoaded }
+                if $0.footprintBytes != $1.footprintBytes { return $0.footprintBytes > $1.footprintBytes }
+                return $0.label < $1.label
+            }
             DispatchQueue.main.async { self?.agents = list }
         }
     }
 
+    private static func pidFootprint(_ pid: pid_t) -> Int64 {
+        var rusage = rusage_info_v4()
+        let rc = withUnsafeMutablePointer(to: &rusage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                proc_pid_rusage(pid, RUSAGE_INFO_V4, $0)
+            }
+        }
+        return rc == 0 ? Int64(rusage.ri_phys_footprint) : 0
+    }
+
     func toggleAgent(_ item: LaunchAgentEntry) {
+        guard !item.isSystemScope else {
+            NSWorkspace.shared.selectFile(item.plistURL.path, inFileViewerRootedAtPath: "")
+            return
+        }
         let uid = getuid()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             if item.isLoaded {
@@ -91,9 +131,15 @@ final class PerformanceViewModel: ObservableObject {
 struct PerformanceView: View {
     @StateObject private var vm = PerformanceViewModel()
 
+    private let scopes = [
+        "用户自启动 (~/Library/LaunchAgents)",
+        "系统全局代理 (/Library/LaunchAgents)",
+        "系统后台守护 (/Library/LaunchDaemons)"
+    ]
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 if let msg = vm.toastMessage {
                     Text("✓ \(msg)").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.green)
                         .padding(.horizontal, 12).padding(.vertical, 8)
@@ -117,53 +163,93 @@ struct PerformanceView: View {
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("登录与后台自启动代理 (~/Library/LaunchAgents)")
+                        Text("全域自启动代理与后台守护服务（共 \(vm.agents.count) 项）")
                             .font(.system(size: 14, weight: .semibold))
-                        Text("管理开机或后台自动拉起的服务进程，停用闲置后台项可显著降低内存压力")
+                        Text("完整覆盖用户级 LaunchAgents、系统全局代理与第三方后台守护进程，并实时检测物理内存占用")
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button(action: { vm.loadLaunchAgents() }) {
                         Label("刷新", systemImage: "arrow.clockwise").font(.system(size: 11.5))
-                    }.buttonStyle(.bordered).controlSize(.small)
+                    }.buttonStyle(.bordered).controlSize(.small).fixedSize()
                 }
 
-                VStack(spacing: 0) {
-                    ForEach(Array(vm.agents.enumerated()), id: \.element.id) { idx, ag in
-                        HStack(spacing: 12) {
-                            Circle()
-                                .fill(ag.isLoaded ? Color.green : Color.secondary.opacity(0.35))
-                                .frame(width: 8, height: 8)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(ag.label).font(.system(size: 12.5, weight: .medium))
-                                    if ag.isSelfGuard {
-                                        Text("低空间微哨兵").font(.system(size: 10, weight: .medium)).foregroundStyle(Color.accentColor)
-                                            .padding(.horizontal, 6).padding(.vertical, 1)
-                                            .background(Capsule().fill(Color.accentColor.opacity(0.12)))
-                                    }
+                ForEach(scopes, id: \.self) { sc in
+                    let group = vm.agents.filter { $0.scopeTitle == sc }
+                    if !group.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("\(sc) · \(group.count) 项")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            VStack(spacing: 0) {
+                                ForEach(Array(group.enumerated()), id: \.element.id) { idx, ag in
+                                    agentRow(ag)
+                                    if idx < group.count - 1 { Divider().padding(.leading, 34) }
                                 }
-                                Text(ag.programSummary).font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
                             }
-                            Spacer()
-                            Button(action: { NSWorkspace.shared.selectFile(ag.plistURL.path, inFileViewerRootedAtPath: "") }) {
-                                Image(systemName: "folder").font(.system(size: 11.5))
-                            }.buttonStyle(.plain).foregroundStyle(.secondary).help("在访达中查看 plist")
-
-                            Button(ag.isLoaded ? "停用" : "启用") { vm.toggleAgent(ag) }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.025)))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
                         }
-                        .padding(.horizontal, 14).padding(.vertical, 9)
-                        if idx < vm.agents.count - 1 { Divider().padding(.leading, 34) }
                     }
                 }
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.025)))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
             }
             .padding(20)
         }
         .onAppear { if vm.agents.isEmpty { vm.loadLaunchAgents() } }
+    }
+
+    private func agentRow(_ ag: LaunchAgentEntry) -> some View {
+        HStack(spacing: 12) {
+            Circle()
+                .fill(ag.isLoaded ? Color.green : Color.secondary.opacity(0.35))
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(ag.label).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                    if ag.isSelfGuard {
+                        Text("0 MB 微哨兵")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                    } else if let pid = ag.runningPid, pid > 0 {
+                        Text("PID \(pid)")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5.5).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    }
+                }
+                Text(ag.programSummary).font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            if ag.footprintBytes > 0 {
+                Text(ByteFmt.compact(ag.footprintBytes))
+                    .font(.system(size: 12, weight: .medium, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            } else if ag.isLoaded {
+                Text("按需休眠 (0 B)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+            Button(action: { NSWorkspace.shared.selectFile(ag.plistURL.path, inFileViewerRootedAtPath: "") }) {
+                Image(systemName: "folder").font(.system(size: 11.5))
+            }.buttonStyle(.plain).foregroundStyle(.secondary).help("在访达中定位 plist")
+
+            if !ag.isSystemScope {
+                Button(ag.isLoaded ? "停用" : "启用") { vm.toggleAgent(ag) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+            } else {
+                Button("定位管理") { vm.toggleAgent(ag) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 9)
     }
 
     private func maintCard(key: String, icon: String, title: String, desc: String, action: @escaping () -> Void) -> some View {
@@ -174,6 +260,7 @@ struct PerformanceView: View {
                 Button(vm.runningTaskKey == key ? "执行中…" : "运行", action: action)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .fixedSize()
                     .disabled(vm.runningTaskKey != nil)
             }
             Text(title).font(.system(size: 13, weight: .semibold))

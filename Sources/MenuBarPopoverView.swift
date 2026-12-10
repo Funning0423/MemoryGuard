@@ -91,6 +91,7 @@ struct MenuBarPopoverView: View {
     @ObservedObject var netEngine = NetworkSpeedEngine.shared
     @ObservedObject var historyVM: HistoryViewModel
     @StateObject private var ui = MenuPanelHoverState()
+    var initialNetworkTab: Bool = false
     let onOpenMainApp: () -> Void
 
     private var memUsedRatio: Double {
@@ -209,6 +210,10 @@ struct MenuBarPopoverView: View {
         .onAppear {
             historyVM.reload()
             monitor.startMonitoring()
+            if initialNetworkTab && !ui.showNetworkTab {
+                ui.showNetworkTab = true
+                netEngine.beginDetailSampling()
+            }
         }
         .onDisappear {
             ui.hoveredAppId = nil
@@ -549,6 +554,7 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
     private var lastAnchorButtonRect: NSRect = .zero
+    private weak var lastAnchorButton: NSStatusBarButton?
     private var suppressReopenUntil: TimeInterval = 0
 
     var isShown: Bool { panel?.isVisible == true }
@@ -557,21 +563,24 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         return button.window?.convertToScreen(button.convert(button.bounds, to: nil)) ?? .zero
     }
 
-    func toggle(relativeTo button: NSStatusBarButton, historyVM: HistoryViewModel, onOpenMain: @escaping () -> Void) {
+    func toggle(relativeTo button: NSStatusBarButton, initialNetworkTab: Bool = false, historyVM: HistoryViewModel, onOpenMain: @escaping () -> Void) {
         if isShown {
+            let sameButton = (lastAnchorButton === button)
             close()
+            if sameButton { return }
+            show(relativeTo: button, initialNetworkTab: initialNetworkTab, historyVM: historyVM, onOpenMain: onOpenMain)
             return
         }
-        if Date().timeIntervalSince1970 < suppressReopenUntil {
+        if Date().timeIntervalSince1970 < suppressReopenUntil && lastAnchorButton === button {
             suppressReopenUntil = 0
             return
         }
-        show(relativeTo: button, historyVM: historyVM, onOpenMain: onOpenMain)
+        show(relativeTo: button, initialNetworkTab: initialNetworkTab, historyVM: historyVM, onOpenMain: onOpenMain)
     }
 
-    func show(relativeTo button: NSStatusBarButton, historyVM: HistoryViewModel, onOpenMain: @escaping () -> Void) {
+    func show(relativeTo button: NSStatusBarButton, initialNetworkTab: Bool = false, historyVM: HistoryViewModel, onOpenMain: @escaping () -> Void) {
         close()
-        let rootView = MenuBarPopoverView(historyVM: historyVM) { [weak self] in
+        let rootView = MenuBarPopoverView(historyVM: historyVM, initialNetworkTab: initialNetworkTab) { [weak self] in
             self?.close()
             onOpenMain()
         }
@@ -581,6 +590,7 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
 
         let btnScreenRect = screenRect(of: button)
         self.lastAnchorButtonRect = btnScreenRect
+        self.lastAnchorButton = button
         let screen = button.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
         let vis = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 

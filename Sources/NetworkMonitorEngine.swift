@@ -25,7 +25,11 @@ final class NetworkSpeedEngine: ObservableObject {
     @Published var localIPv4: String = "-"
 
     @Published var showMenuBarSpeed: Bool = UserDefaults.standard.object(forKey: "mg_showMenuSpeed") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(showMenuBarSpeed, forKey: "mg_showMenuSpeed"); onMenuBarTitleNeedsUpdate?() }
+        didSet {
+            UserDefaults.standard.set(showMenuBarSpeed, forKey: "mg_showMenuSpeed")
+            NotificationCenter.default.post(name: .toggleMenuBarExtraChanged, object: nil)
+            onMenuBarTitleNeedsUpdate?()
+        }
     }
     @Published var showDownloadInMenu: Bool = UserDefaults.standard.object(forKey: "mg_showMenuDown") as? Bool ?? true {
         didSet { UserDefaults.standard.set(showDownloadInMenu, forKey: "mg_showMenuDown"); onMenuBarTitleNeedsUpdate?() }
@@ -35,6 +39,9 @@ final class NetworkSpeedEngine: ObservableObject {
     }
     @Published var dualLineMenuSpeed: Bool = UserDefaults.standard.object(forKey: "mg_dualLineSpeed") as? Bool ?? false {
         didSet { UserDefaults.standard.set(dualLineMenuSpeed, forKey: "mg_dualLineSpeed"); onMenuBarTitleNeedsUpdate?() }
+    }
+    @Published var menuSpeedFontSize: Double = UserDefaults.standard.object(forKey: "mg_speedFontSize") as? Double ?? 13.0 {
+        didSet { UserDefaults.standard.set(menuSpeedFontSize, forKey: "mg_speedFontSize"); onMenuBarTitleNeedsUpdate?() }
     }
 
     var onMenuBarTitleNeedsUpdate: (() -> Void)?

@@ -149,7 +149,7 @@ final class GitHubAutoUpdater: ObservableObject {
         didSet { UserDefaults.standard.set(autoCheckEnabled, forKey: "mg_auto_check_updates") }
     }
     @Published var isChecking: Bool = false
-    @Published var statusMessage: String = "开源仓库已连接 · 可随时检查新版本"
+    @Published var statusMessage: String = ""
     @Published var latestReleaseURL: URL? = nil
 
     func checkIfDue() {
@@ -302,8 +302,8 @@ final class GuardPreferencesViewModel: ObservableObject {
             DispatchQueue.main.async {
                 self?.isApplying = false
                 self?.saveBannerText = en
-                    ? String(format: "已生效：可用空间低于 %.1f GB 时由 33 KB C 微哨兵自动触发无感清理", th)
-                    : "已暂停低空间自动守护"
+                    ? String(format: "✓ 已保存（< %.1f GB）", th)
+                    : "✓ 已暂停"
                 historyVM.reload()
             }
         }
@@ -352,139 +352,135 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("偏好设置 · Preferences")
-                        .font(.system(size: 19, weight: .semibold))
-                    Text("坚守「极轻量化、零后台负担、系统级稳定」核心定位 — 统一管理亮暗自适应图标、Nspm26 实时网速、自动清理水位与 AI 诊断接口")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                }
+                Text("偏好设置")
+                    .font(.system(size: 18, weight: .semibold))
 
-                adaptiveIconCard
-                menuBarAndNetworkCard
-                autoGuardThresholdCard
-                startupUpdateAndWhitelistCard
-                aiConfigCard
+                appearanceSection
+                menuBarSection
+                autoGuardSection
+                generalSection
+                aiSection
             }
-            .padding(22)
+            .frame(maxWidth: 680, alignment: .leading)
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear { prefsVM.reload() }
     }
 
-    private var adaptiveIconCard: some View {
-        settingsCard(icon: "paintbrush.pointed.fill", title: "应用图标亮色 / 暗色自适应 · Adaptive App Icon", subtitle: "与 Orca 同源机制：监听 macOS 外观主题通知，自动切换访达与程序坞图标") {
-            HStack(spacing: 18) {
-                HStack(spacing: 12) {
-                    iconPreviewTile(img: iconTheme.lightPreviewImage, label: "亮色 · 白瓷冰晶", active: !iconTheme.resolvedIsDark)
-                    iconPreviewTile(img: iconTheme.darkPreviewImage, label: "暗色 · 黑钛琉璃", active: iconTheme.resolvedIsDark)
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    Picker("图标外观模式", selection: $iconTheme.themeMode) {
-                        Text("跟随 macOS 系统亮暗自动切换（推荐）").tag("auto")
-                        Text("始终使用亮色模式图标（极简白瓷）").tag("light")
-                        Text("始终使用暗色模式图标（深空黑钛）").tag("dark")
+    private var appearanceSection: some View {
+        settingGroup("外观") {
+            settingRow("应用图标") {
+                HStack(spacing: 10) {
+                    miniIcon(iconTheme.lightPreviewImage, active: !iconTheme.resolvedIsDark)
+                    miniIcon(iconTheme.darkPreviewImage, active: iconTheme.resolvedIsDark)
+                    Picker("", selection: $iconTheme.themeMode) {
+                        Text("跟随系统").tag("auto")
+                        Text("亮色").tag("light")
+                        Text("暗色").tag("dark")
                     }
-                    .pickerStyle(.radioGroup)
-                    .font(.system(size: 12))
-
-                    Text("当前生效图标：\(iconTheme.resolvedIsDark ? "暗色黑钛版" : "亮色白瓷版")")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 186)
                 }
-                Spacer()
             }
         }
     }
 
-    private func iconPreviewTile(img: NSImage?, label: String, active: Bool) -> some View {
-        VStack(spacing: 5) {
-            if let nsImg = img {
-                Image(nsImage: nsImg)
-                    .resizable()
-                    .interpolation(.high)
-                    .frame(width: 54, height: 54)
-            } else {
-                Image(nsImage: StatusBarIconRenderer.makeBrandBadgeIcon(size: 54))
-                    .resizable()
-                    .frame(width: 54, height: 54)
+    private var menuBarSection: some View {
+        settingGroup("菜单栏与网速") {
+            settingRow("内存守护图标") {
+                Toggle("", isOn: Binding(
+                    get: { showMenuBarExtra },
+                    set: { val in
+                        showMenuBarExtra = val
+                        NotificationCenter.default.post(name: .toggleMenuBarExtraChanged, object: nil)
+                    }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
             }
-            Text(label)
-                .font(.system(size: 10.5, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? Color.accentColor : .secondary)
-        }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(active ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.03)))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(active ? Color.accentColor.opacity(0.45) : Color.clear, lineWidth: 1))
-    }
-
-    private var menuBarAndNetworkCard: some View {
-        settingsCard(icon: "speedometer", title: "菜单栏与 Nspm26 实时网速融合 · Menu Bar & Network Speed", subtitle: "原生 AF_LINK 内核网卡计数器驱动（0 子进程、0% CPU 常驻开销），展开面板按需采样应用网速") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 24) {
-                    Toggle("启用顶部菜单栏守护图标", isOn: Binding(
-                        get: { showMenuBarExtra },
-                        set: { val in
-                            showMenuBarExtra = val
-                            NotificationCenter.default.post(name: .toggleMenuBarExtraChanged, object: nil)
-                        }
-                    ))
-                    Toggle("在菜单栏实时显示网速 (Nspm26)", isOn: $netEngine.showMenuBarSpeed)
-                        .disabled(!showMenuBarExtra)
-                }
-                .font(.system(size: 12.5))
-
-                HStack(spacing: 20) {
-                    Toggle("显示下载速度 ↓", isOn: $netEngine.showDownloadInMenu)
-                    Toggle("显示上传速度 ↑", isOn: $netEngine.showUploadInMenu)
-                    Toggle("上下双行紧凑排版", isOn: $netEngine.dualLineMenuSpeed)
+            Divider()
+            settingRow("独立网速显示") {
+                Toggle("", isOn: $netEngine.showMenuBarSpeed)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            Divider()
+            settingRow("网速显示项") {
+                HStack(spacing: 14) {
+                    Toggle("下载 ↓", isOn: $netEngine.showDownloadInMenu)
+                    Toggle("上传 ↑", isOn: $netEngine.showUploadInMenu)
+                    Toggle("双行", isOn: $netEngine.dualLineMenuSpeed)
                         .disabled(!(netEngine.showDownloadInMenu && netEngine.showUploadInMenu))
-                    Spacer()
-                    Button("重置本次流量统计") { netEngine.resetTrafficCounters() }
+                    Button("清零流量") { netEngine.resetTrafficCounters() }
                         .controlSize(.small)
                 }
                 .font(.system(size: 12))
-                .disabled(!showMenuBarExtra || !netEngine.showMenuBarSpeed)
+                .disabled(!netEngine.showMenuBarSpeed)
+            }
+            Divider()
+            settingRow("网速字号") {
+                HStack(spacing: 10) {
+                    Slider(value: $netEngine.menuSpeedFontSize, in: 10.0...16.0, step: 0.5)
+                        .frame(width: 160)
+                    Text(String(format: "%.1f pt", netEngine.menuSpeedFontSize))
+                        .font(.system(size: 12, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .frame(width: 46, alignment: .trailing)
+                }
+                .disabled(!netEngine.showMenuBarSpeed)
             }
         }
     }
 
-    private var autoGuardThresholdCard: some View {
-        settingsCard(icon: "shield.checkered", title: "低空间自动清理守护 · Auto-Clean Threshold", subtitle: "平时 0 MB 驻留内存；仅当磁盘可用空间跌破设定水位时由 33 KB C 微哨兵唤醒安全清理") {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Toggle("开启低空间自动清理守护", isOn: $prefsVM.guardEnabled)
-                        .font(.system(size: 12.5, weight: .medium))
-                    Spacer()
-                    Toggle("自动清理完成后右上角毛玻璃横幅提醒", isOn: $prefsVM.notifyBanner)
-                        .font(.system(size: 12))
-                }
-
-                HStack(spacing: 14) {
-                    Text(String(format: "触发水位：< %.1f GB", prefsVM.thresholdGB))
-                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .frame(width: 132, alignment: .leading)
-                    Slider(value: $prefsVM.thresholdGB, in: 2.0...32.0, step: 0.5)
-                        .disabled(!prefsVM.guardEnabled)
-                    Picker("巡检周期", selection: $prefsVM.intervalSec) {
-                        Text("每 1 分钟").tag(60)
-                        Text("每 3 分钟").tag(180)
-                        Text("每 5 分钟").tag(300)
-                        Text("每 10 分钟").tag(600)
-                    }
-                    .frame(width: 155)
+    private var autoGuardSection: some View {
+        settingGroup("自动清理") {
+            settingRow("低空间自动清理") {
+                Toggle("", isOn: $prefsVM.guardEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            Divider()
+            settingRow("清理完成弹窗提醒") {
+                Toggle("", isOn: $prefsVM.notifyBanner)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
                     .disabled(!prefsVM.guardEnabled)
-
-                    Button(prefsVM.isApplying ? "正在更新…" : "保存并生效") {
+            }
+            Divider()
+            settingRow("触发阈值") {
+                HStack(spacing: 10) {
+                    if let note = prefsVM.saveBannerText {
+                        Text(note).font(.system(size: 11.5)).foregroundStyle(Color.green)
+                    }
+                    Text(String(format: "< %.1f GB", prefsVM.thresholdGB))
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .frame(width: 58, alignment: .trailing)
+                    Slider(value: $prefsVM.thresholdGB, in: 2.0...32.0, step: 0.5)
+                        .frame(width: 140)
+                        .disabled(!prefsVM.guardEnabled)
+                    Picker("", selection: $prefsVM.intervalSec) {
+                        Text("1 分钟").tag(60)
+                        Text("3 分钟").tag(180)
+                        Text("5 分钟").tag(300)
+                        Text("10 分钟").tag(600)
+                    }
+                    .labelsHidden()
+                    .frame(width: 84)
+                    .disabled(!prefsVM.guardEnabled)
+                    Button(prefsVM.isApplying ? "保存中" : "保存") {
                         prefsVM.applyGuardSettings(historyVM: historyVM)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .disabled(prefsVM.isApplying)
-                }
-
-                if let note = prefsVM.saveBannerText {
-                    Text(note).font(.system(size: 11.5)).foregroundStyle(Color.green)
                 }
             }
         }
@@ -492,127 +488,140 @@ struct SettingsView: View {
 }
 
 extension SettingsView {
-    var startupUpdateAndWhitelistCard: some View {
-        settingsCard(icon: "arrow.triangle.2.circlepath.circle.fill", title: "自启动、自动更新与白名单保护 · Startup, Updates & Whitelist", subtitle: "支持登录时静默驻留顶部菜单栏、GitHub 开源版本检查及自定义免清理白名单目录") {
-            VStack(alignment: .leading, spacing: 11) {
-                HStack(spacing: 24) {
-                    Toggle("开机登录时自动静默启动到菜单栏", isOn: Binding(
-                        get: { loginMgr.isEnabled },
-                        set: { loginMgr.setEnabled($0) }
-                    ))
-                    .font(.system(size: 12.5))
-
-                    Toggle("每 24 小时静默检查 GitHub 新版本", isOn: $updater.autoCheckEnabled)
-                        .font(.system(size: 12.5))
-                }
-
+    var generalSection: some View {
+        settingGroup("通用与白名单") {
+            settingRow("开机自动启动") {
+                Toggle("", isOn: Binding(
+                    get: { loginMgr.isEnabled },
+                    set: { loginMgr.setEnabled($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+            }
+            Divider()
+            settingRow("自动检查更新") {
                 HStack(spacing: 10) {
-                    Text("当前版本 v\(updater.currentVersion) · \(updater.statusMessage)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                    Spacer()
+                    if !updater.statusMessage.isEmpty {
+                        Text(updater.statusMessage)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("v\(updater.currentVersion)")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.tertiary)
+                    }
                     if let relURL = updater.latestReleaseURL {
-                        Button("下载新版本…") { NSWorkspace.shared.open(relURL) }
+                        Button("下载") { NSWorkspace.shared.open(relURL) }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
                     }
-                    Button(updater.isChecking ? "正在检查…" : "立即检查更新") {
+                    Button(updater.isChecking ? "检查中…" : "检查更新") {
                         updater.checkForUpdates(silent: false)
                     }
                     .controlSize(.small)
                     .disabled(updater.isChecking)
-
-                    Button("GitHub 开源主页") {
+                    Button("GitHub") {
                         if let u = URL(string: "https://github.com/\(updater.repoSlug)") {
                             NSWorkspace.shared.open(u)
                         }
                     }
                     .controlSize(.small)
-                }
-
-                Divider()
-
-                HStack {
-                    Text("清理保护白名单（自动守护与一键清理均严格跳过以下路径）")
-                        .font(.system(size: 12, weight: .medium))
-                    Spacer()
-                    Button("添加保护目录…") { prefsVM.addWhitelistFolder() }
+                    Toggle("", isOn: $updater.autoCheckEnabled)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
                         .controlSize(.small)
-                }
-
-                if prefsVM.whitelistPaths.isEmpty {
-                    Text("当前使用系统默认安全白名单（运行态数据库、锁文件与在用开发容器均自动受保护）。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                } else {
-                    VStack(spacing: 4) {
-                        ForEach(prefsVM.whitelistPaths, id: \.self) { path in
-                            HStack {
-                                Image(systemName: "lock.shield").font(.system(size: 11)).foregroundStyle(Color.green)
-                                Text(path).font(.system(size: 11.5)).lineLimit(1).truncationMode(.middle)
-                                Spacer()
-                                Button("移除") { prefsVM.removeWhitelistPath(path) }
-                                    .buttonStyle(.borderless)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Color.red)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.03)))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    var aiConfigCard: some View {
-        settingsCard(icon: "sparkles", title: "「问问 AI」进程诊断引擎 · Ask AI Process Inspector", subtitle: "内置零延迟离线专家知识库（开箱即用，自动脱敏密钥参数）；可选接入任意 OpenAI 兼容接口（OpenAI / DeepSeek / 本地 Ollama）") {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("API Base URL").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                        TextField("https://api.openai.com/v1 或 http://127.0.0.1:11434/v1", text: $aiAdvisor.apiBaseURL)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12))
-                    }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("模型名称 (Model)").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-                        TextField("gpt-4o-mini / deepseek-chat / qwen2.5", text: $aiAdvisor.apiModel)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12))
-                            .frame(width: 210)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("API Key（仅保存在本机 UserDefaults，所有进程命令行凭证在发送前均自动脱敏为 <REDACTED>）")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    SecureField("sk-...（未填写时仍可使用内置离线进程专家诊断）", text: $aiAdvisor.apiKey)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 12))
-                }
-            }
-        }
-    }
-
-    func settingsCard<Content: View>(icon: String, title: String, subtitle: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 13.5, weight: .semibold))
-                    Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }
             Divider()
-            content()
+            settingRow("免清理白名单") {
+                Button("添加目录…") { prefsVM.addWhitelistFolder() }
+                    .controlSize(.small)
+            }
+            if !prefsVM.whitelistPaths.isEmpty {
+                VStack(spacing: 4) {
+                    ForEach(prefsVM.whitelistPaths, id: \.self) { path in
+                        HStack(spacing: 8) {
+                            Image(systemName: "folder").font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text(path).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Button("移除") { prefsVM.removeWhitelistPath(path) }
+                                .buttonStyle(.borderless)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.red)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                    }
+                }
+                .padding(.bottom, 6)
+            }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.03)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+    }
+
+    var aiSection: some View {
+        settingGroup("AI 进程诊断") {
+            settingRow("接口地址") {
+                TextField("https://api.openai.com/v1", text: $aiAdvisor.apiBaseURL)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+                    .frame(width: 280)
+            }
+            Divider()
+            settingRow("模型名称") {
+                TextField("gpt-4o-mini", text: $aiAdvisor.apiModel)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+                    .frame(width: 280)
+            }
+            Divider()
+            settingRow("API Key") {
+                SecureField("选填（留空使用内置离线诊断）", text: $aiAdvisor.apiKey)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12))
+                    .frame(width: 280)
+            }
+        }
+    }
+
+    func miniIcon(_ img: NSImage?, active: Bool) -> some View {
+        Group {
+            if let nsImg = img {
+                Image(nsImage: nsImg).resizable().interpolation(.high)
+            } else {
+                Image(nsImage: StatusBarIconRenderer.makeBrandBadgeIcon(size: 30)).resizable()
+            }
+        }
+        .frame(width: 30, height: 30)
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(active ? Color.accentColor.opacity(0.14) : Color.clear))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(active ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1))
+    }
+
+    func settingGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 4)
+            VStack(spacing: 0) {
+                content()
+            }
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.primary.opacity(0.03)))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+        }
+    }
+
+    func settingRow<Content: View>(_ label: String, @ViewBuilder trailing: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.system(size: 13))
+                .foregroundStyle(.primary)
+            Spacer(minLength: 12)
+            trailing()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9.5)
     }
 }

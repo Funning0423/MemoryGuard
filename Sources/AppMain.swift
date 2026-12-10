@@ -130,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let sharedHistoryVM = HistoryViewModel()
     private var mainWindow: NSWindow?
     private var statusItem: NSStatusItem?
+    private var speedStatusItem: NSStatusItem?
     private let menuPanelController = MenuBarPanelController()
     private var isBannerOnlyProcess = false
     private var ringTickCounter: Int = 0
@@ -195,13 +196,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
+    private var hasAnyMenuBarItemEnabled: Bool {
+        UserDefaults.standard.bool(forKey: "showMenuBarExtra") || NetworkSpeedEngine.shared.showMenuBarSpeed
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         if isBannerOnlyProcess { return false }
-        return !UserDefaults.standard.bool(forKey: "showMenuBarExtra")
+        return !hasAnyMenuBarItemEnabled
     }
 
     func windowWillClose(_ notification: Notification) {
-        if UserDefaults.standard.bool(forKey: "showMenuBarExtra") {
+        if hasAnyMenuBarItemEnabled {
             NSApp.setActivationPolicy(.accessory)
         } else {
             NSApp.terminate(nil)
@@ -209,33 +214,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func syncMenuBarItem() {
-        let wantMenu = UserDefaults.standard.bool(forKey: "showMenuBarExtra") && !isBannerOnlyProcess
-        if wantMenu {
+        let wantShield = UserDefaults.standard.bool(forKey: "showMenuBarExtra") && !isBannerOnlyProcess
+        let net = NetworkSpeedEngine.shared
+        let wantSpeed = net.showMenuBarSpeed && (net.showDownloadInMenu || net.showUploadInMenu) && !isBannerOnlyProcess
+
+        if wantShield {
             if statusItem == nil {
-                let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+                item.autosaveName = "MemoryGuardShieldItem"
                 if let btn = item.button {
-                    btn.imagePosition = .imageLeading
+                    btn.imagePosition = .imageOnly
                     btn.sendAction(on: [.leftMouseDown])
                     btn.action = #selector(togglePopover(_:))
                     btn.target = self
                 }
                 self.statusItem = item
             }
-            NetworkSpeedEngine.shared.startMenuBarTickerIfNeeded()
-            refreshStatusBarAppearance(sampleMemory: true)
         } else {
-            menuPanelController.close()
             if let item = statusItem {
                 NSStatusBar.system.removeStatusItem(item)
             }
             statusItem = nil
         }
+
+        if wantSpeed {
+            if speedStatusItem == nil {
+                let sItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                sItem.autosaveName = "MemoryGuardSpeedItem"
+                if let btn = sItem.button {
+                    btn.imagePosition = .noImage
+                    btn.sendAction(on: [.leftMouseDown])
+                    btn.action = #selector(toggleSpeedPopover(_:))
+                    btn.target = self
+                }
+                self.speedStatusItem = sItem
+            }
+            net.startMenuBarTickerIfNeeded()
+        } else {
+            if let sItem = speedStatusItem {
+                NSStatusBar.system.removeStatusItem(sItem)
+            }
+            speedStatusItem = nil
+        }
+
+        if !wantShield && !wantSpeed {
+            menuPanelController.close()
+        } else {
+            refreshStatusBarAppearance(sampleMemory: true)
+        }
     }
 
     private func refreshStatusBarAppearance(sampleMemory: Bool) {
-        guard let item = statusItem, let btn = item.button else { return }
         ringTickCounter += 1
-        if sampleMemory || ringTickCounter % 6 == 1 {
+        if let btn = statusItem?.button, (sampleMemory || ringTickCounter % 6 == 1) {
             let mem = SystemMonitorEngine.readMemory()
             cachedRingRatio = mem.totalBytes > 0 ? (1.0 - Double(mem.availableBytes) / Double(mem.totalBytes)) : 0.55
             btn.image = StatusBarIconRenderer.makeRingIcon(usageRatio: cachedRingRatio)
@@ -244,51 +275,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let net = NetworkSpeedEngine.shared
         let showDown = net.showMenuBarSpeed && net.showDownloadInMenu
         let showUp = net.showMenuBarSpeed && net.showUploadInMenu
+
         if !showDown && !showUp {
-            item.length = NSStatusItem.squareLength
-            btn.imagePosition = .imageOnly
-            btn.attributedTitle = NSAttributedString(string: "")
-            btn.title = ""
+            if speedStatusItem != nil { syncMenuBarItem() }
+            return
+        } else if speedStatusItem == nil && !isBannerOnlyProcess {
+            syncMenuBarItem()
             return
         }
 
-        item.length = NSStatusItem.variableLength
-        btn.imagePosition = .imageLeading
+        guard let sBtn = speedStatusItem?.button else { return }
+        let baseSize = CGFloat(min(16.0, max(10.0, net.menuSpeedFontSize)))
         let downStr = "↓" + net.formattedMenuBarShort(net.downloadBytesPerSec)
         let upStr = "↑" + net.formattedMenuBarShort(net.uploadBytesPerSec)
 
         if showDown && showUp && net.dualLineMenuSpeed {
+            let dualFont = max(8.0, round(baseSize * 0.68 * 2.0) / 2.0)
+            let lh = dualFont + 1.2
             let para = NSMutableParagraphStyle()
             para.alignment = .right
-            para.maximumLineHeight = 9.5
-            para.minimumLineHeight = 9.5
+            para.maximumLineHeight = lh
+            para.minimumLineHeight = lh
             para.lineSpacing = 0
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .medium),
+                .font: NSFont.monospacedDigitSystemFont(ofSize: dualFont, weight: .semibold),
                 .paragraphStyle: para,
                 .baselineOffset: -3.5
             ]
-            btn.attributedTitle = NSAttributedString(string: " \(upStr)\n \(downStr)", attributes: attrs)
+            sBtn.attributedTitle = NSAttributedString(string: "\(upStr)\n\(downStr)", attributes: attrs)
         } else {
             let text: String
             if showDown && showUp {
-                text = " \(upStr) \(downStr)"
+                text = "\(upStr) \(downStr)"
             } else if showDown {
-                text = " \(downStr)"
+                text = downStr
             } else {
-                text = " \(upStr)"
+                text = upStr
             }
             let attrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+                .font: NSFont.monospacedDigitSystemFont(ofSize: baseSize, weight: .semibold)
             ]
-            btn.attributedTitle = NSAttributedString(string: text, attributes: attrs)
+            sBtn.attributedTitle = NSAttributedString(string: text, attributes: attrs)
         }
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
         guard let btn = statusItem?.button else { return }
         refreshStatusBarAppearance(sampleMemory: true)
-        menuPanelController.toggle(relativeTo: btn, historyVM: sharedHistoryVM) { [weak self] in
+        menuPanelController.toggle(relativeTo: btn, initialNetworkTab: false, historyVM: sharedHistoryVM) { [weak self] in
+            self?.showMainWindow(initialTab: .dashboard)
+        }
+    }
+
+    @objc private func toggleSpeedPopover(_ sender: AnyObject?) {
+        guard let btn = speedStatusItem?.button else { return }
+        refreshStatusBarAppearance(sampleMemory: false)
+        menuPanelController.toggle(relativeTo: btn, initialNetworkTab: true, historyVM: sharedHistoryVM) { [weak self] in
             self?.showMainWindow(initialTab: .dashboard)
         }
     }

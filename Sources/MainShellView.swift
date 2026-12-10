@@ -134,18 +134,14 @@ struct MainStorageSuiteView: View {
                         NotificationCenter.default.post(name: .toggleMenuBarExtraChanged, object: nil)
                     }
                 )) {
-                    Text("顶部菜单栏入口")
+                    Text("菜单栏图标")
                         .font(.system(size: 12, weight: .medium))
                 }
                 .toggleStyle(.switch)
                 .controlSize(.small)
-
-                Text(showMenuBarExtra ? "菜单栏提供一键查内存与关应用" : "零驻留模式：关窗即 0 B 内存")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(2)
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
         }
         .background(VisualEffectBackdrop(material: .sidebar, blendingMode: .behindWindow))
     }

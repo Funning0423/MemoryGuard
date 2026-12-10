@@ -90,6 +90,8 @@ MemoryGuard/
 
 ---
 
-## 📄 开源协议 · License
+## ⚖️ 许可、不可商用与免责声明 · License, Non-Commercial Use & Disclaimer
 
-本项目基于 [MIT License](LICENSE) 开源。
+- **非商用许可 · Non-Commercial License**：本仓库中由作者（`Funning0423`）编写的代码、脚本与文档采用 [Non-Commercial License](./LICENSE)，**仅限个人学习、研究与非商业使用**。未经作者书面授权，禁止用于任何商业用途、收费分发或闭源商业产品集成。
+- **第三方声明 · Third-Party Notices**：本项目提及或支持接入的第三方服务与商标（如 Apple、macOS、OpenAI、DeepSeek、Ollama 等）均归各自权利人所有。
+- **免责声明 · Disclaimer**：本项目按 **“现状（AS IS）”** 提供，不附带任何明示或暗示担保。本工具涉及系统进程查询/结束、内存管理及磁盘缓存清理等系统级操作，请在充分了解操作影响并做好重要数据备份的前提下自行使用；因使用或修改本项目产生的任何数据丢失、系统异常或其他损失，均由使用者自行承担。

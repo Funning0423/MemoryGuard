@@ -87,6 +87,58 @@ struct QuickStorageBucket: Identifiable {
     let jumpTab: MainNavTab?
 }
 
+final class StorageQuickSnapshotCache: ObservableObject {
+    static let shared = StorageQuickSnapshotCache()
+    @Published private(set) var buckets: [QuickStorageBucket] = []
+    private var lastScanAt: TimeInterval = 0
+    private var inFlight: Bool = false
+    private let workQueue = DispatchQueue(label: "com.funning0423.memory-guard.quick-buckets", qos: .utility)
+
+    func warmIfNeeded(force: Bool = false) {
+        let now = Date().timeIntervalSince1970
+        if !force && !buckets.isEmpty && (now - lastScanAt < 180) { return }
+        guard !inFlight else { return }
+        inFlight = true
+
+        workQueue.async { [weak self] in
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let targets: [(String, String, String, Color, URL, Int, Bool, MainNavTab?)] = [
+                ("downloads", "下载目录 (~/Downloads)", "arrow.down.circle.fill", .cyan, home.appendingPathComponent("Downloads"), 5, false, .spaceLens),
+                ("caches", "用户缓存 (~/Library/Caches)", "sparkles", .orange, home.appendingPathComponent("Library/Caches"), 4, false, .smartClean),
+                ("lib_sup", "应用数据 (Application Support)", "folder.fill.badge.gearshape", .blue, home.appendingPathComponent("Library/Application Support"), 4, false, .uninstaller),
+                ("docs", "文稿目录 (~/Documents)", "doc.fill", .teal, home.appendingPathComponent("Documents"), 4, false, .spaceLens),
+                ("trash", "废纸篓 (~/.Trash)", "trash.fill", .secondary, home.appendingPathComponent(".Trash"), 4, true, .smartClean)
+            ]
+            var built: [QuickStorageBucket] = []
+            for (bid, title, icon, tint, url, depth, isTrash, tab) in targets {
+                let sz = FastDiskSizer.physicalSize(of: url, maxDepth: depth)
+                if sz > 0 || isTrash {
+                    built.append(QuickStorageBucket(id: bid, title: title, icon: icon, color: tint, url: url, sizeBytes: sz, isTrash: isTrash, jumpTab: tab))
+                }
+            }
+            built.sort { $0.sizeBytes > $1.sizeBytes }
+            DispatchQueue.main.async {
+                self?.buckets = built
+                self?.lastScanAt = Date().timeIntervalSince1970
+                self?.inFlight = false
+            }
+        }
+    }
+
+    func emptyTrashNow(onDone: @escaping () -> Void) {
+        let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
+        workQueue.async { [weak self] in
+            if let items = try? FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil) {
+                for u in items { try? FileManager.default.removeItem(at: u) }
+            }
+            DispatchQueue.main.async {
+                onDone()
+                self?.warmIfNeeded(force: true)
+            }
+        }
+    }
+}
+
 final class MenuPanelHoverState: ObservableObject {
     @Published var hoveredAppId: String? = nil
     @Published var expandedAppId: String? = nil
@@ -98,79 +150,15 @@ final class MenuPanelHoverState: ObservableObject {
     @Published var footerHovered: Bool = false
     @Published var diskActionHovered: Bool = false
     @Published var memActionHovered: Bool = false
-    @Published var storageBuckets: [QuickStorageBucket] = []
-    @Published var isLoadingBuckets: Bool = false
-    var onBucketsLoaded: (() -> Void)? = nil
-    private var lastBucketScanAt: TimeInterval = 0
-
-    func loadStorageBucketsIfNeeded(force: Bool = false) {
-        let now = Date().timeIntervalSince1970
-        if !force && !storageBuckets.isEmpty && (now - lastBucketScanAt < 30) { return }
-        guard !isLoadingBuckets else { return }
-        isLoadingBuckets = true
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let home = FileManager.default.homeDirectoryForCurrentUser
-            let targets: [(String, String, String, Color, URL, Bool, MainNavTab?)] = [
-                ("lib_sup", "应用数据 (Application Support)", "folder.fill.badge.gearshape", .blue, home.appendingPathComponent("Library/Application Support"), false, .uninstaller),
-                ("apps", "已安装应用程序 (/Applications)", "square.grid.2x2.fill", .indigo, URL(fileURLWithPath: "/Applications"), false, .uninstaller),
-                ("downloads", "下载目录 (~/Downloads)", "arrow.down.circle.fill", .cyan, home.appendingPathComponent("Downloads"), false, .spaceLens),
-                ("caches", "用户与系统缓存 (~/Library/Caches)", "sparkles", .orange, home.appendingPathComponent("Library/Caches"), false, .smartClean),
-                ("docs", "文稿目录 (~/Documents)", "doc.fill", .teal, home.appendingPathComponent("Documents"), false, .spaceLens),
-                ("trash", "废纸篓 (~/.Trash)", "trash.fill", .secondary, home.appendingPathComponent(".Trash"), true, .smartClean)
-            ]
-
-            let lock = NSLock()
-            var built: [QuickStorageBucket] = []
-            let group = DispatchGroup()
-            let sem = DispatchSemaphore(value: 4)
-
-            for (bid, title, icon, tint, url, isTrash, tab) in targets {
-                group.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    sem.wait()
-                    defer { sem.signal(); group.leave() }
-                    let sz = FastDiskSizer.physicalSize(of: url, maxDepth: 16)
-                    if sz > 0 || isTrash {
-                        let b = QuickStorageBucket(id: bid, title: title, icon: icon, color: tint, url: url, sizeBytes: sz, isTrash: isTrash, jumpTab: tab)
-                        lock.lock()
-                        built.append(b)
-                        lock.unlock()
-                    }
-                }
-            }
-            group.wait()
-            built.sort { $0.sizeBytes > $1.sizeBytes }
-            DispatchQueue.main.async {
-                self?.storageBuckets = built
-                self?.lastBucketScanAt = Date().timeIntervalSince1970
-                self?.isLoadingBuckets = false
-                DispatchQueue.main.async { self?.onBucketsLoaded?() }
-            }
-        }
-    }
-
-    func emptyTrashNow(onDone: @escaping () -> Void) {
-        let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            if let items = try? FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil) {
-                for u in items { try? FileManager.default.removeItem(at: u) }
-            }
-            DispatchQueue.main.async {
-                onDone()
-                self?.loadStorageBucketsIfNeeded(force: true)
-            }
-        }
-    }
 }
 
 struct MenuBarPopoverView: View {
     @ObservedObject var monitor = SystemMonitorEngine.shared
     @ObservedObject var netEngine = NetworkSpeedEngine.shared
+    @ObservedObject var bucketCache = StorageQuickSnapshotCache.shared
     @ObservedObject var historyVM: HistoryViewModel
     @StateObject private var ui = MenuPanelHoverState()
     var initialNetworkTab: Bool = false
-    var onHeightChanged: (() -> Void)? = nil
     let onOpenMainApp: (MainNavTab) -> Void
 
     private var memUsedRatio: Double {
@@ -235,23 +223,20 @@ struct MenuBarPopoverView: View {
         .frame(width: 326)
         .background(
             ZStack {
-                VisualEffectBackdrop(material: .popover, blendingMode: .behindWindow)
+                VisualEffectBackdrop(material: .popover, blendingMode: .behindWindow, cornerRadius: 18)
                 Color(nsColor: .windowBackgroundColor).opacity(0.60)
             }
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.13), lineWidth: 0.5)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.5)
         )
-        .shadow(color: Color.black.opacity(0.20), radius: 18, x: 0, y: 8)
-        .shadow(color: Color.black.opacity(0.06), radius: 2, x: 0, y: 1)
-        .padding(18)
         .onAppear {
-            ui.onBucketsLoaded = onHeightChanged
             historyVM.reload()
             historyVM.triggerAutoGuardCheckIfNeeded()
             monitor.startMonitoring()
+            bucketCache.warmIfNeeded()
             if initialNetworkTab && !ui.showNetworkTab {
                 ui.showNetworkTab = true
                 netEngine.beginDetailSampling()
@@ -291,23 +276,17 @@ struct MenuBarPopoverView: View {
 
     private func handleStoragePodTap() {
         guard !ui.diskActionHovered else { return }
-        withAnimation(.easeInOut(duration: 0.16)) {
-            if ui.activeInspector == "storage" {
-                ui.activeInspector = nil
-            } else {
-                ui.activeInspector = "storage"
-                ui.loadStorageBucketsIfNeeded()
-            }
+        if ui.activeInspector == "storage" {
+            ui.activeInspector = nil
+        } else {
+            ui.activeInspector = "storage"
+            bucketCache.warmIfNeeded()
         }
-        DispatchQueue.main.async { onHeightChanged?() }
     }
 
     private func handleMemoryPodTap() {
         guard !ui.memActionHovered else { return }
-        withAnimation(.easeInOut(duration: 0.16)) {
-            ui.activeInspector = (ui.activeInspector == "memory") ? nil : "memory"
-        }
-        DispatchQueue.main.async { onHeightChanged?() }
+        ui.activeInspector = (ui.activeInspector == "memory") ? nil : "memory"
     }
 
     private var storagePod: some View {
@@ -444,6 +423,7 @@ extension MenuBarPopoverView {
                         .monospacedDigit()
                 }
             }
+            .frame(height: 22)
             .padding(.horizontal, 3)
 
             ScrollView(.vertical, showsIndicators: false) {
@@ -467,92 +447,85 @@ extension MenuBarPopoverView {
     var memoryDetailSection: some View {
         let mem = monitor.memory
         let total = Double(max(1, mem.totalBytes))
-        return VStack(alignment: .leading, spacing: 9) {
+        let barW: CGFloat = 268.0
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("内存深度透视 · 共 \(ByteFmt.compact(mem.totalBytes))")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("收起") {
-                    withAnimation(.easeInOut(duration: 0.16)) { ui.activeInspector = nil }
-                    DispatchQueue.main.async { onHeightChanged?() }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color.accentColor)
+                Button("返回列表") { ui.activeInspector = nil }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
             }
+            .frame(height: 22)
             .padding(.horizontal, 3)
 
-            VStack(alignment: .leading, spacing: 10) {
-                GeometryReader { geo in
-                    let w = geo.size.width
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 9) {
                     HStack(spacing: 1.5) {
-                        Rectangle().fill(Color.blue).frame(width: max(4, w * Double(mem.activeBytes) / total))
-                        Rectangle().fill(Color.cyan).frame(width: max(4, w * Double(mem.wiredBytes) / total))
-                        Rectangle().fill(Color.indigo).frame(width: max(4, w * Double(mem.compressedBytes) / total))
-                        Rectangle().fill(Color.secondary.opacity(0.38)).frame(width: max(4, w * Double(mem.cachedFilesBytes) / total))
+                        Rectangle().fill(Color.blue).frame(width: max(4, barW * Double(mem.activeBytes) / total))
+                        Rectangle().fill(Color.cyan).frame(width: max(4, barW * Double(mem.wiredBytes) / total))
+                        Rectangle().fill(Color.indigo).frame(width: max(4, barW * Double(mem.compressedBytes) / total))
+                        Rectangle().fill(Color.secondary.opacity(0.38)).frame(width: max(4, barW * Double(mem.cachedFilesBytes) / total))
                         Spacer(minLength: 0)
                     }
+                    .frame(width: barW, height: 6.5)
                     .clipShape(Capsule())
                     .background(Capsule().fill(Color.primary.opacity(0.07)))
-                }
-                .frame(height: 7)
 
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        memLegendDot(color: .blue, label: "活跃内存", val: ByteFmt.compact(mem.activeBytes))
-                        memLegendDot(color: .indigo, label: "被压缩", val: ByteFmt.compact(mem.compressedBytes))
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            memLegendDot(color: .blue, label: "活跃内存", val: ByteFmt.compact(mem.activeBytes))
+                            memLegendDot(color: .indigo, label: "被压缩", val: ByteFmt.compact(mem.compressedBytes))
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            memLegendDot(color: .cyan, label: "联动内存", val: ByteFmt.compact(mem.wiredBytes))
+                            memLegendDot(color: .secondary.opacity(0.5), label: "可回收缓存", val: ByteFmt.compact(mem.cachedFilesBytes))
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    VStack(alignment: .leading, spacing: 5) {
-                        memLegendDot(color: .cyan, label: "联动内存", val: ByteFmt.compact(mem.wiredBytes))
-                        memLegendDot(color: .secondary.opacity(0.5), label: "可回收缓存", val: ByteFmt.compact(mem.cachedFilesBytes))
+                    HStack(spacing: 7) {
+                        miniDiagTile(
+                            title: "内存压力 \(mem.pressurePercent)%",
+                            sub: mem.pressurePercent >= 65 ? "负载偏高，建议释放" : "Mac 可流畅处理任务",
+                            warn: mem.pressurePercent >= 65
+                        )
+                        miniDiagTile(
+                            title: "交换区 \(ByteFmt.compact(mem.swapUsedBytes))",
+                            sub: "磁盘虚拟内存占用",
+                            warn: mem.swapUsedBytes > 6_442_450_944
+                        )
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
 
-                HStack(spacing: 8) {
-                    miniDiagTile(
-                        title: "内存压力 \(mem.pressurePercent)%",
-                        sub: mem.pressurePercent >= 65 ? "负载偏高，建议释放或关闭大应用" : "Mac 当前可流畅处理更多任务",
-                        warn: mem.pressurePercent >= 65
-                    )
-                    miniDiagTile(
-                        title: "交换区 \(ByteFmt.compact(mem.swapUsedBytes))",
-                        sub: "虚拟内存磁盘交换空间占用",
-                        warn: mem.swapUsedBytes > 6_442_450_944
-                    )
-                }
+                    Divider()
 
-                Divider()
-
-                VStack(spacing: 2) {
-                    ForEach(Array(monitor.topApps.prefix(3))) { app in
-                        appRow(app)
+                    HStack {
+                        Button(action: { onOpenMainApp(.dashboard) }) {
+                            Label("查看全部进程与子进程树", systemImage: "arrow.up.right.square")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                        Button(action: { onOpenMainApp(.performance) }) {
+                            Text("启动项管理")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
                     }
+                    .padding(.top, 2)
                 }
-
-                HStack {
-                    Button(action: { onOpenMainApp(.dashboard) }) {
-                        Label("查看全部进程与子进程详情", systemImage: "arrow.up.right.square")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    .buttonStyle(.plain)
-                    Spacer()
-                    Button(action: { onOpenMainApp(.performance) }) {
-                        Text("启动项管理")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 4)
-                .padding(.top, 2)
+                .padding(5)
             }
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.65)))
+            .frame(height: 224)
+            .padding(6)
+            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.62)))
             .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
         }
     }
@@ -650,18 +623,14 @@ extension MenuBarPopoverView {
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
             .onTapGesture {
                 if expandable {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        ui.expandedAppId = (ui.expandedAppId == app.id) ? nil : app.id
-                    }
+                    ui.expandedAppId = (ui.expandedAppId == app.id) ? nil : app.id
                 }
             }
             .onHover { hovering in
-                withAnimation(.easeOut(duration: 0.12)) {
-                    if hovering {
-                        ui.hoveredAppId = app.id
-                    } else if ui.hoveredAppId == app.id {
-                        ui.hoveredAppId = nil
-                    }
+                if hovering {
+                    if ui.hoveredAppId != app.id { ui.hoveredAppId = app.id }
+                } else if ui.hoveredAppId == app.id {
+                    ui.hoveredAppId = nil
                 }
             }
             .contextMenu {
@@ -820,24 +789,24 @@ extension MenuBarPopoverView {
 
     var storageDetailSection: some View {
         let d = historyVM.disk
-        let maxB = max(1, ui.storageBuckets.first?.sizeBytes ?? 1)
-        return VStack(alignment: .leading, spacing: 9) {
+        let list = bucketCache.buckets
+        let maxB = max(1, list.first?.sizeBytes ?? 1)
+        let barW: CGFloat = 216.0
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Macintosh HD · 已用 \(ByteFmt.compact(d.usedBytes)) / \(ByteFmt.compact(d.totalBytes))")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("收起") {
-                    withAnimation(.easeInOut(duration: 0.16)) { ui.activeInspector = nil }
-                    DispatchQueue.main.async { onHeightChanged?() }
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(Color.accentColor)
+                Button("返回列表") { ui.activeInspector = nil }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
             }
+            .frame(height: 22)
             .padding(.horizontal, 3)
 
-            VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(historyVM.guardCfg.enabled ? Color.green : Color.secondary)
@@ -855,28 +824,26 @@ extension MenuBarPopoverView {
                     }
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                .padding(.vertical, 5)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.04)))
 
-                if ui.isLoadingBuckets && ui.storageBuckets.isEmpty {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("正在读取核心目录物理占用…")
+                ScrollView(.vertical, showsIndicators: false) {
+                    if list.isEmpty {
+                        Text("正在读取空间快照…")
                             .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 28)
-                } else {
-                    VStack(spacing: 5) {
-                        ForEach(ui.storageBuckets.prefix(5)) { b in
-                            let ratio = min(1.0, max(0.04, Double(b.sizeBytes) / Double(maxB)))
+                            .foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 36)
+                    } else {
+                        VStack(spacing: 4.5) {
+                        ForEach(list.prefix(5)) { b in
+                            let ratio = min(1.0, max(0.04, CGFloat(b.sizeBytes) / CGFloat(maxB)))
                             HStack(spacing: 8) {
                                 Image(systemName: b.icon)
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(b.color)
                                     .frame(width: 16)
-                                VStack(alignment: .leading, spacing: 2.5) {
+                                VStack(alignment: .leading, spacing: 2) {
                                     HStack {
                                         Text(b.title)
                                             .font(.system(size: 11, weight: .medium))
@@ -887,19 +854,15 @@ extension MenuBarPopoverView {
                                             .monospacedDigit()
                                             .foregroundStyle(.secondary)
                                     }
-                                    GeometryReader { geo in
-                                        ZStack(alignment: .leading) {
-                                            Capsule().fill(Color.primary.opacity(0.06))
-                                            Capsule().fill(b.color.opacity(0.75))
-                                                .frame(width: geo.size.width * ratio)
-                                        }
+                                    ZStack(alignment: .leading) {
+                                        Capsule().fill(Color.primary.opacity(0.06)).frame(width: barW, height: 3.5)
+                                        Capsule().fill(b.color.opacity(0.75)).frame(width: max(5, barW * ratio), height: 3.5)
                                     }
-                                    .frame(height: 3.5)
                                 }
 
                                 if b.isTrash && b.sizeBytes > 0 {
                                     Button("清空") {
-                                        ui.emptyTrashNow { historyVM.reload() }
+                                        bucketCache.emptyTrashNow { historyVM.reload() }
                                     }
                                     .buttonStyle(.plain)
                                     .font(.system(size: 10, weight: .medium))
@@ -916,11 +879,12 @@ extension MenuBarPopoverView {
                                     .buttonStyle(.plain)
                                 }
                             }
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
                             .contentShape(Rectangle())
-                            .onTapGesture {
-                                if let tab = b.jumpTab { onOpenMainApp(tab) }
+                                .onTapGesture {
+                                    if let tab = b.jumpTab { onOpenMainApp(tab) }
+                                }
                             }
                         }
                     }
@@ -934,8 +898,9 @@ extension MenuBarPopoverView {
                     quickJumpPill(icon: "clock.arrow.circlepath", title: "守护日志") { onOpenMainApp(.history) }
                 }
             }
-            .padding(10)
-            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.65)))
+            .padding(9)
+            .frame(height: 236)
+            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.62)))
             .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
         }
     }
@@ -948,20 +913,20 @@ extension MenuBarPopoverView {
             }
             .foregroundStyle(Color.accentColor)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 5)
+            .padding(.vertical, 4.5)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor.opacity(0.10)))
         }
         .buttonStyle(.plain)
     }
 
     func progressBar(ratio: Double, warn: Bool) -> some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.08))
-                Capsule()
-                    .fill(warn ? Color.orange.opacity(0.85) : Color.accentColor.opacity(0.82))
-                    .frame(width: max(6, geo.size.width * min(1.0, max(0.04, ratio))))
-            }
+        let trackW: CGFloat = 123.0
+        let fillW = max(6.0, trackW * CGFloat(min(1.0, max(0.04, ratio))))
+        return ZStack(alignment: .leading) {
+            Capsule().fill(Color.primary.opacity(0.08)).frame(width: trackW, height: 4)
+            Capsule()
+                .fill(warn ? Color.orange.opacity(0.85) : Color.accentColor.opacity(0.82))
+                .frame(width: fillW, height: 4)
         }
         .frame(height: 4)
     }
@@ -973,7 +938,6 @@ final class ControlCenterPanel: NSPanel {
 
 final class MenuBarPanelController: NSObject, NSWindowDelegate {
     private var panel: ControlCenterPanel?
-    private var hostingView: NSHostingView<MenuBarPopoverView>?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
     private var lastAnchorButtonRect: NSRect = .zero
@@ -1001,35 +965,19 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         show(relativeTo: button, initialNetworkTab: initialNetworkTab, historyVM: historyVM, onOpenMain: onOpenMain)
     }
 
-    private func relayoutKeepingTopPinned() {
-        guard let p = panel, let host = hostingView else { return }
-        host.layoutSubtreeIfNeeded()
-        let fitting = host.fittingSize
-        let newHeight = max(416, fitting.height)
-        var frame = p.frame
-        let topY = frame.maxY
-        frame.size.height = newHeight
-        frame.origin.y = topY - newHeight
-        p.setFrame(frame, display: true, animate: false)
-    }
-
     func show(relativeTo button: NSStatusBarButton, initialNetworkTab: Bool = false, historyVM: HistoryViewModel, onOpenMain: @escaping (MainNavTab) -> Void) {
         close()
         let rootView = MenuBarPopoverView(
             historyVM: historyVM,
             initialNetworkTab: initialNetworkTab,
-            onHeightChanged: { [weak self] in
-                self?.relayoutKeepingTopPinned()
-            },
             onOpenMainApp: { [weak self] tab in
                 self?.close()
                 onOpenMain(tab)
             }
         )
         let host = NSHostingView(rootView: rootView)
-        self.hostingView = host
         let fitting = host.fittingSize
-        let size = NSSize(width: max(362, fitting.width), height: max(416, fitting.height))
+        let size = NSSize(width: max(326, fitting.width), height: max(410, fitting.height))
 
         let btnScreenRect = screenRect(of: button)
         self.lastAnchorButtonRect = btnScreenRect
@@ -1038,8 +986,8 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         let vis = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
         var x = btnScreenRect.midX - size.width / 2
-        x = min(max(vis.minX + 6, x), vis.maxX - size.width - 4)
-        let y = btnScreenRect.minY - size.height + 12
+        x = min(max(vis.minX + 6, x), vis.maxX - size.width - 6)
+        let y = btnScreenRect.minY - size.height - 6
 
         let p = ControlCenterPanel(
             contentRect: NSRect(x: x, y: y, width: size.width, height: size.height),
@@ -1049,7 +997,7 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         )
         p.isOpaque = false
         p.backgroundColor = .clear
-        p.hasShadow = false
+        p.hasShadow = true
         p.level = .popUpMenu
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         p.hidesOnDeactivate = false
@@ -1089,7 +1037,6 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         if let lm = localKeyMonitor { NSEvent.removeMonitor(lm); localKeyMonitor = nil }
         panel?.orderOut(nil)
         panel = nil
-        hostingView = nil
     }
 
     func windowDidResignKey(_ notification: Notification) {

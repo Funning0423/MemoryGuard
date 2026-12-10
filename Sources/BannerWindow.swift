@@ -4,6 +4,7 @@ import SwiftUI
 struct VisualEffectBackdrop: NSViewRepresentable {
     var material: NSVisualEffectView.Material = .popover
     var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+    var cornerRadius: CGFloat = 0
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let v = NSVisualEffectView()
@@ -11,6 +12,12 @@ struct VisualEffectBackdrop: NSViewRepresentable {
         v.blendingMode = blendingMode
         v.state = .active
         v.isEmphasized = true
+        if cornerRadius > 0 {
+            v.wantsLayer = true
+            v.layer?.cornerRadius = cornerRadius
+            v.layer?.cornerCurve = .continuous
+            v.layer?.masksToBounds = true
+        }
         return v
     }
 
@@ -18,6 +25,12 @@ struct VisualEffectBackdrop: NSViewRepresentable {
         nsView.material = material
         nsView.blendingMode = blendingMode
         nsView.state = .active
+        if cornerRadius > 0 {
+            nsView.wantsLayer = true
+            nsView.layer?.cornerRadius = cornerRadius
+            nsView.layer?.cornerCurve = .continuous
+            nsView.layer?.masksToBounds = true
+        }
     }
 }
 

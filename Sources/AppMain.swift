@@ -141,6 +141,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             UserDefaults.standard.set(true, forKey: "showMenuBarExtra")
         }
         AppIconThemeManager.shared.start()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            StorageQuickSnapshotCache.shared.warmIfNeeded()
+        }
         NotificationCenter.default.addObserver(
             self, selector: #selector(syncMenuBarItem),
             name: .toggleMenuBarExtraChanged, object: nil

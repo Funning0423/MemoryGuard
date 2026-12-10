@@ -148,13 +148,22 @@ EXCLUDED_USER_CACHE_PREFIXES: Tuple[str, ...] = (
 ELECTRON_SAFE_CACHE_SUBDIRS: Tuple[str, ...] = (
     "Cache",
     "Code Cache",
+    "CodeCache",
     "GPUCache",
+    "GPUPersistentCache",
     "DawnCache",
     "DawnWebGPUCache",
     "DawnGraphiteCache",
     "GrShaderCache",
     "ShaderCache",
     "GraphiteDawnCache",
+    "Service Worker/CacheStorage",
+    "Service Worker/ScriptCache",
+    "component_crx_cache",
+    "optimization_guide_model_store",
+    "WasmTtsEngine",
+    "gecko_cache",
+    "Crashpad/completed",
 )
 
 
@@ -657,6 +666,36 @@ def scan_logs(
                 )
         except PermissionError:
             perm_errors.append(str(logs_root))
+
+    # Sandboxed Container Logs (~/Library/Containers/*/Data/Library/Logs)
+    containers_root = HOME / "Library" / "Containers"
+    if containers_root.exists():
+        c_log_idx = 0
+        try:
+            for cdir in containers_root.iterdir():
+                if not cdir.is_dir() or cdir.name.startswith("com.apple."):
+                    continue
+                clog = cdir / "Data" / "Library" / "Logs"
+                if not clog.exists() or not clog.is_dir() or is_whitelisted(str(clog), whitelist):
+                    continue
+                sb, dl = calc_path_size(clog, perm_errors, max_depth=8)
+                if sb >= min_bytes:
+                    c_log_idx += 1
+                    items.append(
+                        ScanItem(
+                            id=f"log_container_{c_log_idx:02d}",
+                            category="logs",
+                            tier="L1",
+                            title=f"沙盒应用日志 · {cdir.name}",
+                            size_bytes=sb,
+                            action_type="path_contents",
+                            target_path=str(clog),
+                            note="沙盒容器运行诊断日志，可安全清理",
+                            dataless_skipped=dl,
+                        )
+                    )
+        except PermissionError:
+            perm_errors.append(str(containers_root))
     return items
 
 
@@ -698,72 +737,152 @@ def scan_browsers_and_electron(
             )
         )
 
-    # Electron apps inside ~/Library/Application Support/<App>/<SafeCacheSubdir>
+    # Deep Chromium / Electron / Updater / WebKit scanner (1-level & 2-level vendor dirs + Profiles/Partitions + Containers)
     app_support = HOME / "Library" / "Application Support"
+    skip_app_roots = {"Apple", "MobileSync", "com.apple.idleassetsd", "CloudDocs", "AddressBook", "Knowledge", "orca"}
+    candidate_app_roots: List[Tuple[str, Path]] = []
+
     if app_support.exists():
-        e_idx = 0
         try:
-            for app_dir in app_support.iterdir():
-                if not app_dir.is_dir():
+            for d1 in app_support.iterdir():
+                if not d1.is_dir() or d1.is_symlink() or d1.name in skip_app_roots or d1.name.startswith("com.apple."):
                     continue
-                if app_dir.name in ("Apple", "MobileSync", "com.apple.idleassetsd", "CloudDocs", "AddressBook"):
-                    continue
-                for sub_name in ELECTRON_SAFE_CACHE_SUBDIRS:
-                    sub = app_dir / sub_name
-                    if not sub.exists() or not sub.is_dir() or is_whitelisted(str(sub), whitelist):
-                        continue
-                    forbidden, _ = is_forbidden_path(str(sub))
-                    if forbidden:
-                        continue
-                    size_b, dl = calc_path_size(sub, perm_errors)
-                    if size_b < min_bytes:
-                        continue
-                    running_matches = match_running_app([app_dir.name], running_procs)
-                    is_running = bool(running_matches)
-                    e_idx += 1
-                    items.append(
-                        ScanItem(
-                            id=f"electron_{e_idx:02d}",
-                            category="browsers",
-                            tier="L2",
-                            title=f"Electron Cache: {app_dir.name}/{sub_name}",
-                            size_bytes=size_b,
-                            action_type="path_contents",
-                            target_path=str(sub),
-                            running=is_running,
-                            running_matches=running_matches,
-                            note="Safe Chromium cache subdir (Local Storage & IndexedDB untouched)" + ("; app is running" if is_running else ""),
-                            dataless_skipped=dl,
-                        )
-                    )
+                candidate_app_roots.append((d1.name, d1))
+                # Check 2-level vendor folders (e.g. Citro Labs/ego lite, Google/Chrome, Microsoft/Edge, BraveSoftware/Brave-Browser)
+                if d1.name in ("Citro Labs", "Google", "Microsoft", "BraveSoftware", "Mozilla", "Vivaldi", "Arc"):
+                    try:
+                        for d2 in d1.iterdir():
+                            if d2.is_dir() and not d2.is_symlink():
+                                candidate_app_roots.append((f"{d1.name}/{d2.name}", d2))
+                    except OSError:
+                        pass
         except PermissionError:
             perm_errors.append(str(app_support))
 
-    # Doubao staged updater & gecko_cache (strictly guarded when Doubao is running)
-    doubao_running = match_running_app(["doubao"], running_procs)
-    for item_id, title, path in [
-        ("app_doubao_update", "Doubao Staged Update Packages (Doubao/update)", app_support / "Doubao" / "update"),
-        ("app_doubao_gecko", "Doubao Gecko Cache (Doubao/gecko_cache)", app_support / "Doubao" / "gecko_cache"),
-    ]:
-        if path.exists() and path.is_dir() and not is_whitelisted(str(path), whitelist):
-            size_b, dl = calc_path_size(path, perm_errors)
-            if size_b >= min_bytes:
-                items.append(
-                    ScanItem(
-                        id=item_id,
-                        category="browsers",
-                        tier="L2" if doubao_running else "L1",
-                        title=title,
-                        size_bytes=size_b,
-                        action_type="path_contents",
-                        target_path=str(path),
-                        running=bool(doubao_running),
-                        running_matches=doubao_running,
-                        note="Quit Doubao before cleaning" if doubao_running else "Regenerable Doubao updater/gecko cache",
-                        dataless_skipped=dl,
-                        strict_running_guard=True,
-                    )
-                )
+    containers_root = HOME / "Library" / "Containers"
+    if containers_root.exists():
+        try:
+            for cdir in containers_root.iterdir():
+                if not cdir.is_dir() or cdir.name.startswith("com.apple.") or cdir.name in ("com.tencent.WeWorkMac", "com.tencent.xinWeChat"):
+                    continue
+                c_as = cdir / "Data" / "Library" / "Application Support"
+                if c_as.exists() and c_as.is_dir():
+                    try:
+                        for sub_app in c_as.iterdir():
+                            if sub_app.is_dir() and not sub_app.is_symlink():
+                                candidate_app_roots.append((f"{sub_app.name} ({cdir.name})", sub_app))
+                    except OSError:
+                        pass
+        except PermissionError:
+            pass
+
+    seen_targets: Set[str] = set()
+    e_idx = 0
+    updater_dir_names = {"update", "updates", "hot_fix", "SquirrelTemp", "EgoUpdater", "Updater"}
+
+    def emit_browser_cache(label: str, sub_label: str, target_p: Path, proc_hint: str) -> None:
+        nonlocal e_idx
+        real_p = os.path.realpath(str(target_p))
+        if real_p in seen_targets or not target_p.exists() or not target_p.is_dir() or is_whitelisted(str(target_p), whitelist):
+            return
+        forb, _ = is_forbidden_path(str(target_p))
+        if forb:
+            return
+        sb, dl = calc_path_size(target_p, perm_errors, max_depth=10)
+        if sb < min_bytes:
+            return
+        seen_targets.add(real_p)
+        rm = match_running_app([proc_hint.split("/")[0]], running_procs)
+        e_idx += 1
+        items.append(
+            ScanItem(
+                id=f"electron_{e_idx:03d}",
+                category="browsers",
+                tier="L1" if not rm else "L2",
+                title=f"应用内核缓存 · {label}/{sub_label}",
+                size_bytes=sb,
+                action_type="path_contents",
+                target_path=str(target_p),
+                running=bool(rm),
+                running_matches=rm,
+                note="纯网页/着色器/更新包缓存（保留登录态 Cookies、Local Storage 与数据库）",
+                dataless_skipped=dl,
+            )
+        )
+
+    for label, root_p in candidate_app_roots:
+        base_name = root_p.name
+        if base_name in updater_dir_names or base_name.endswith("Updater"):
+            emit_browser_cache(label, "自动更新安装包缓存", root_p, base_name)
+            continue
+        for sub_name in ELECTRON_SAFE_CACHE_SUBDIRS:
+            emit_browser_cache(label, sub_name, root_p / sub_name, base_name)
+        for upd_name in updater_dir_names:
+            emit_browser_cache(label, upd_name, root_p / upd_name, base_name)
+
+        # Profile subfolders: Default, Profile 1..N, Guest Profile, Partitions/*
+        profile_dirs: List[Tuple[str, Path]] = []
+        try:
+            for child in root_p.iterdir():
+                if not child.is_dir() or child.is_symlink():
+                    continue
+                cname = child.name
+                if cname == "Default" or cname == "Guest Profile" or cname.startswith("Profile "):
+                    profile_dirs.append((cname, child))
+                elif cname == "Partitions":
+                    for part in child.iterdir():
+                        if part.is_dir() and not part.is_symlink():
+                            profile_dirs.append((f"Partitions/{part.name}", part))
+        except OSError:
+            pass
+
+        for prof_label, prof_p in profile_dirs:
+            for sub_name in ELECTRON_SAFE_CACHE_SUBDIRS:
+                emit_browser_cache(label, f"{prof_label}/{sub_name}", prof_p / sub_name, base_name)
+
+    # WebKit WebsiteData Origin CacheStorage (preserves Cookies/LocalStorage/IndexedDB)
+    webkit_roots: List[Tuple[str, Path]] = [("WebKit", HOME / "Library" / "WebKit")]
+    if containers_root.exists():
+        try:
+            for cdir in containers_root.iterdir():
+                if not cdir.is_dir() or cdir.name.startswith("com.apple."):
+                    continue
+                wk = cdir / "Data" / "Library" / "WebKit"
+                if wk.exists():
+                    webkit_roots.append((cdir.name, wk))
+        except OSError:
+            pass
+
+    wk_idx = 0
+    for wk_label, wk_root in webkit_roots:
+        ws_default = wk_root / "WebsiteData" / "Default"
+        if not ws_default.exists():
+            continue
+        try:
+            for h1 in ws_default.iterdir():
+                if not h1.is_dir():
+                    continue
+                cs_dir = h1 / h1.name / "CacheStorage"
+                if cs_dir.exists() and cs_dir.is_dir() and not is_whitelisted(str(cs_dir), whitelist):
+                    sb, dl = calc_path_size(cs_dir, perm_errors, max_depth=8)
+                    if sb >= max(min_bytes, 15 * 1024 * 1024):
+                        wk_idx += 1
+                        items.append(
+                            ScanItem(
+                                id=f"webkit_cs_{wk_idx:03d}",
+                                category="browsers",
+                                tier="L1",
+                                title=f"WebKit 离线网页缓存 · {wk_label} ({h1.name[:8]})",
+                                size_bytes=sb,
+                                action_type="path_contents",
+                                target_path=str(cs_dir),
+                                note="纯 WebKit CacheStorage 静态资源缓存（保留登录态与 LocalStorage）",
+                                dataless_skipped=dl,
+                            )
+                        )
+        except OSError:
+            pass
+
     return items
 
 
@@ -777,28 +896,52 @@ def scan_im_apps(
     items: List[ScanItem] = []
     idx = 0
 
-    # WeChat safe cache/temp paths ONLY (never db_storage or msg/file)
-    wechat_candidates: List[Tuple[str, Path]] = [
-        ("WeChat Library Cache", HOME / "Library" / "Caches" / "com.tencent.xinWeChat"),
+    # WeChat 3.x & 4.0 safe cache/log/webview paths ONLY (never db_storage, c_history, login, or msg/file)
+    wechat_candidates: List[Tuple[str, Path, str]] = [
+        ("微信系统缓存 (Library/Caches)", HOME / "Library" / "Caches" / "com.tencent.xinWeChat", "微信通用缓存（不影响聊天记录与登录态）"),
     ]
-    xwechat_root = HOME / "Library" / "Containers" / "com.tencent.xinWeChat" / "Data" / "Documents" / "xwechat_files"
-    if include_containers and xwechat_root.exists():
-        try:
-            for acct_dir in xwechat_root.iterdir():
-                if not acct_dir.is_dir():
-                    continue
-                for safe_sub in ("cache", "temp"):
-                    p = acct_dir / safe_sub
-                    if p.exists() and p.is_dir():
-                        wechat_candidates.append((f"WeChat {safe_sub} ({acct_dir.name[:10]})", p))
-        except PermissionError:
-            perm_errors.append(str(xwechat_root))
+    wc_container = HOME / "Library" / "Containers" / "com.tencent.xinWeChat" / "Data"
+    if include_containers and wc_container.exists():
+        xwechat_root = wc_container / "Documents" / "xwechat_files"
+        if xwechat_root.exists():
+            try:
+                for acct_dir in xwechat_root.iterdir():
+                    if acct_dir.is_dir():
+                        for safe_sub in ("cache", "temp"):
+                            p = acct_dir / safe_sub
+                            if p.exists() and p.is_dir():
+                                wechat_candidates.append((f"微信临时缓存 · {safe_sub} ({acct_dir.name[:8]})", p, "微信临时缓存目录（不触碰聊天数据库）"))
+            except PermissionError:
+                perm_errors.append(str(xwechat_root))
+
+        app_data = wc_container / "Documents" / "app_data"
+        if app_data.exists():
+            for sub_n, label_n in [("log", "微信运行诊断日志"), ("crashinfo", "微信崩溃报告缓存")]:
+                p = app_data / sub_n
+                if p.exists() and p.is_dir():
+                    wechat_candidates.append((label_n, p, "纯诊断日志与崩溃转储文件，可随时安全清理"))
+            xf_cache = app_data / "radium" / "xfile" / "cache"
+            if xf_cache.exists() and xf_cache.is_dir():
+                wechat_candidates.append(("微信文件预览渲染缓存", xf_cache, "文件预览临时缓存（不影响原文件）"))
+            rad_profiles = app_data / "radium" / "web" / "profiles"
+            if rad_profiles.exists():
+                try:
+                    for wp in rad_profiles.iterdir():
+                        if not wp.is_dir():
+                            continue
+                        tag = wp.name.split("_")[0]
+                        for csub in ("Cache", "Code Cache", "GPUCache", "Service Worker/CacheStorage"):
+                            cp = wp / csub
+                            if cp.exists() and cp.is_dir():
+                                wechat_candidates.append((f"微信内置网页与小程序缓存 ({tag}/{csub})", cp, "纯网页静态资源缓存（保留聊天记录、小程序登录态与本地存储）"))
+                except OSError:
+                    pass
 
     wechat_running = match_running_app(["wechat"], running_procs)
-    for title, path in wechat_candidates:
+    for title, path, note_txt in wechat_candidates:
         if not path.exists() or is_whitelisted(str(path), whitelist):
             continue
-        size_b, dl = calc_path_size(path, perm_errors)
+        size_b, dl = calc_path_size(path, perm_errors, max_depth=8)
         if size_b < min_bytes:
             continue
         idx += 1
@@ -806,14 +949,14 @@ def scan_im_apps(
             ScanItem(
                 id=f"im_wechat_{idx:02d}",
                 category="im",
-                tier="L2",
+                tier="L1",
                 title=title,
                 size_bytes=size_b,
                 action_type="path_contents",
                 target_path=str(path),
                 running=bool(wechat_running),
                 running_matches=wechat_running,
-                note="Safe cache/temp only (db_storage & chat files untouched); quit WeChat first" if wechat_running else "Safe cache/temp only (db_storage & chat files untouched)",
+                note=note_txt,
                 dataless_skipped=dl,
             )
         )
@@ -854,39 +997,44 @@ def scan_im_apps(
     if not include_containers:
         return items
 
-    # WeWorkMac (企业微信) safe cefcache subdirs ONLY (preserves Cookies/IndexedDB/WebStorage) + WXWork/Log
+    # WeWorkMac (企业微信): safe logs/temp/CEF/thumbnails (auto-eligible) + deep media caches (manual review only)
     wework_running = [
         os.path.basename(p) for p in running_procs
-        if any(tok in p for tok in ("wework", "wxwork", "企业微信"))
+        if any(tok in os.path.basename(p).lower() for tok in ("wework", "wxwork", "企业微信"))
     ][:3]
     wework_is_running = bool(wework_running)
-    cef_root = HOME / "Library" / "Containers" / "com.tencent.WeWorkMac" / "Data" / "Documents" / "cefcache"
-    if cef_root.exists():
-        ww_idx = 0
-        cef_safe_subs = ("Cache", "Code Cache", "Service Worker", "GPUCache", "DawnCache")
+    ww_data = HOME / "Library" / "Containers" / "com.tencent.WeWorkMac" / "Data"
+
+    ww_idx = 0
+    cef_safe_subs = ("Cache", "Code Cache", "Service Worker/CacheStorage", "Service Worker/ScriptCache", "GPUCache", "DawnCache")
+    for cef_root in [
+        ww_data / "Documents" / "cefcache",
+        ww_data / "Library" / "Application Support" / "WXWork" / "Data" / "cefcache",
+    ]:
+        if not cef_root.exists():
+            continue
         try:
             for prof in cef_root.iterdir():
                 if not prof.is_dir():
                     continue
                 if prof.name == "component_crx_cache":
                     if not is_whitelisted(str(prof), whitelist):
-                        size_b, dl = calc_path_size(prof, perm_errors)
-                        if size_b >= min_bytes:
+                        sb, dl = calc_path_size(prof, perm_errors)
+                        if sb >= min_bytes:
                             ww_idx += 1
                             items.append(
                                 ScanItem(
                                     id=f"im_wework_cef_{ww_idx:02d}",
                                     category="im",
-                                    tier="L2",
-                                    title="WeWork cefcache/component_crx_cache",
-                                    size_bytes=size_b,
+                                    tier="L1",
+                                    title="企业微信内置浏览器组件缓存",
+                                    size_bytes=sb,
                                     action_type="path_contents",
                                     target_path=str(prof),
                                     running=wework_is_running,
                                     running_matches=wework_running,
-                                    note="Safe WeWork CEF cache; quit 企业微信 first" if wework_is_running else "Safe WeWork CEF cache (preserves Cookies/IndexedDB/WebStorage)",
+                                    note="企业微信内置网页组件缓存（保留在线文档登录态）",
                                     dataless_skipped=dl,
-                                    strict_running_guard=True,
                                 )
                             )
                     continue
@@ -894,70 +1042,113 @@ def scan_im_apps(
                     sub = prof / sub_name
                     if not sub.exists() or not sub.is_dir() or is_whitelisted(str(sub), whitelist):
                         continue
-                    size_b, dl = calc_path_size(sub, perm_errors)
-                    if size_b < min_bytes:
+                    sb, dl = calc_path_size(sub, perm_errors, max_depth=8)
+                    if sb < min_bytes:
                         continue
                     ww_idx += 1
                     items.append(
                         ScanItem(
                             id=f"im_wework_cef_{ww_idx:02d}",
                             category="im",
-                            tier="L2",
-                            title=f"WeWork cefcache/{prof.name[:10]}/{sub_name}",
-                            size_bytes=size_b,
+                            tier="L1",
+                            title=f"企业微信网页引擎缓存 ({sub_name})",
+                            size_bytes=sb,
                             action_type="path_contents",
                             target_path=str(sub),
                             running=wework_is_running,
                             running_matches=wework_running,
-                            note="Safe WeWork CEF cache (preserves Cookies/IndexedDB/WebStorage); quit 企业微信 first" if wework_is_running else "Safe WeWork CEF cache (preserves Cookies/IndexedDB/WebStorage)",
+                            note="纯网页静态资源缓存（保留 Cookies、IndexedDB 与文档登录态）",
                             dataless_skipped=dl,
-                            strict_running_guard=True,
                         )
                     )
         except PermissionError:
             perm_errors.append(str(cef_root))
 
-    wework_log = HOME / "Library" / "Containers" / "com.tencent.WeWorkMac" / "Data" / "Library" / "Application Support" / "WXWork" / "Log"
-    if wework_log.exists() and not is_whitelisted(str(wework_log), whitelist):
-        size_b, dl = calc_path_size(wework_log, perm_errors)
-        if size_b >= min_bytes:
-            items.append(
-                ScanItem(
-                    id="im_wework_log",
-                    category="im",
-                    tier="L2" if wework_is_running else "L1",
-                    title="WeWork Logs (WXWork/Log)",
-                    size_bytes=size_b,
-                    action_type="path_contents",
-                    target_path=str(wework_log),
-                    running=wework_is_running,
-                    running_matches=wework_running,
-                    note="WeWork logs; quit 企业微信 first" if wework_is_running else "WeWork pure log files",
-                    dataless_skipped=dl,
-                    strict_running_guard=True,
+    for item_id, title, wpath, wnote in [
+        ("im_wework_log", "企业微信运行诊断日志 (WXWork/Log)", ww_data / "Library" / "Application Support" / "WXWork" / "Log", "历史滚动运行日志，可随时安全清理"),
+        ("im_wework_wxtemp", "企业微信临时中转目录 (WXWork/Temp)", ww_data / "Library" / "Application Support" / "WXWork" / "Temp", "临时解包与截图缓存，不影响聊天附件"),
+        ("im_wework_tmp", "企业微信沙盒临时文件 (Data/tmp)", ww_data / "tmp", "沙盒临时文件，可安全清理"),
+    ]:
+        if wpath.exists() and not is_whitelisted(str(wpath), whitelist):
+            sb, dl = calc_path_size(wpath, perm_errors, max_depth=8)
+            if sb >= min_bytes:
+                items.append(
+                    ScanItem(
+                        id=item_id,
+                        category="im",
+                        tier="L1",
+                        title=title,
+                        size_bytes=sb,
+                        action_type="path_contents",
+                        target_path=str(wpath),
+                        running=wework_is_running,
+                        running_matches=wework_running,
+                        note=wnote,
+                        dataless_skipped=dl,
+                    )
                 )
-            )
 
-    wework_tmp = HOME / "Library" / "Containers" / "com.tencent.WeWorkMac" / "Data" / "tmp"
-    if wework_tmp.exists() and not is_whitelisted(str(wework_tmp), whitelist):
-        size_b, dl = calc_path_size(wework_tmp, perm_errors)
-        if size_b >= min_bytes:
-            items.append(
-                ScanItem(
-                    id="im_wework_tmp",
-                    category="im",
-                    tier="L2" if wework_is_running else "L1",
-                    title="WeWork Temp Downloads (Data/tmp)",
-                    size_bytes=size_b,
-                    action_type="path_contents",
-                    target_path=str(wework_tmp),
-                    running=wework_is_running,
-                    running_matches=wework_running,
-                    note="WeWork temp dir; quit 企业微信 first" if wework_is_running else "WeWork transient temp files",
-                    dataless_skipped=dl,
-                    strict_running_guard=True,
-                )
-            )
+    ww_profiles = ww_data / "Documents" / "Profiles"
+    if ww_profiles.exists():
+        p_idx = 0
+        safe_profile_caches = [
+            ("Emotions", "企业微信表情包与动态贴图缓存", "纯表情贴图缓存，查看时自动从云端重新加载，不丢聊天记录"),
+            ("Emotion_Thumbnail", "企业微信表情缩略图缓存", "缩略图缓存，可无损自动重建"),
+            ("Video_Thumbnail", "企业微信视频封面缩略图缓存", "视频封面缩略图缓存，可无损自动重建"),
+            ("Link_Thumbnail", "企业微信链接卡片缩略图缓存", "网页链接预览缩略图，可无损自动重建"),
+        ]
+        deep_profile_caches = [
+            ("Images", "企业微信历史聊天图片本地缓存", "需确认：聊天文字保留，仅释放已下载原图（较早且云端已过期的老图片清理后无法重下）"),
+            ("Videos", "企业微信历史聊天视频本地缓存", "需确认：聊天文字保留，仅释放已播放视频本地副本"),
+            ("Files", "企业微信历史接收办公文件缓存", "需确认：请确认重要办公文档已另存至文稿/桌面后再勾选清理"),
+        ]
+        try:
+            for prof_d in ww_profiles.iterdir():
+                caches_d = prof_d / "Caches"
+                if not caches_d.is_dir():
+                    continue
+                ptag = prof_d.name[:6]
+                for sub_n, title_n, note_n in safe_profile_caches:
+                    sp = caches_d / sub_n
+                    if sp.is_dir() and not is_whitelisted(str(sp), whitelist):
+                        sb, dl = calc_path_size(sp, perm_errors, max_depth=6)
+                        if sb >= min_bytes:
+                            p_idx += 1
+                            items.append(
+                                ScanItem(
+                                    id=f"im_wework_safe_{p_idx:02d}",
+                                    category="im",
+                                    tier="L1",
+                                    title=f"{title_n} ({ptag})",
+                                    size_bytes=sb,
+                                    action_type="path_contents",
+                                    target_path=str(sp),
+                                    note=note_n,
+                                    dataless_skipped=dl,
+                                )
+                            )
+                for sub_n, title_n, note_n in deep_profile_caches:
+                    dp = caches_d / sub_n
+                    if dp.is_dir() and not is_whitelisted(str(dp), whitelist):
+                        sb, dl = calc_path_size(dp, perm_errors, max_depth=6)
+                        if sb >= min_bytes:
+                            p_idx += 1
+                            items.append(
+                                ScanItem(
+                                    id=f"im_wework_deep_{p_idx:02d}",
+                                    category="im",
+                                    tier="L2",
+                                    title=f"{title_n} ({ptag})",
+                                    size_bytes=sb,
+                                    action_type="path_contents",
+                                    target_path=str(dp),
+                                    note=note_n,
+                                    dataless_skipped=dl,
+                                    quick_eligible=False,
+                                )
+                            )
+        except OSError:
+            pass
 
     return items
 
@@ -1128,15 +1319,15 @@ def scan_dev_tools(
     if shutil.which("pnpm"):
         rc, store_path, _ = run_cmd_capture(["pnpm", "store", "path"], timeout=8)
         if rc == 0 and store_path and Path(store_path).exists() and not is_whitelisted(store_path, whitelist):
-            size_b, dl = calc_path_size(Path(store_path), perm_errors)
-            if size_b >= min_bytes:
+            has_entries = any(Path(store_path).iterdir())
+            if has_entries:
                 items.append(
                     ScanItem(
                         id="dev_pnpm",
                         category="dev",
                         tier="L1",
-                        title="pnpm Content-Addressable Store (Prune Unreferenced)",
-                        size_bytes=size_b,
+                        title="pnpm 全局虚拟存储无引用包裁剪",
+                        size_bytes=0,
                         action_type="native_cmd",
                         target_path=store_path,
                         command=["pnpm", "store", "prune"],
@@ -1147,11 +1338,16 @@ def scan_dev_tools(
 
     # 5. Cargo / Gradle / Yarn / Bun caches (path-safe or advisory)
     extra_dev_paths = [
-        ("dev_cargo_cache", "L1", "Cargo Registry Download Cache", HOME / ".cargo" / "registry" / "cache", "path_contents", "Downloaded crate archives; safe to clear"),
-        ("dev_gradle_caches", "L2", "Gradle Caches (~/.gradle/caches)", HOME / ".gradle" / "caches", "path_contents", "Clearing forces Gradle to re-download dependencies on next build"),
-        ("dev_bun_cache", "L1", "Bun Install Cache (~/.bun/install/cache)", HOME / ".bun" / "install" / "cache", "path_contents", "Regenerable Bun package cache"),
-        ("dev_codex_tmp", "L1", "Codex Temp Files (~/.codex/.tmp)", HOME / ".codex" / ".tmp", "path_contents", "Temporary Codex runtime files (preserves sessions & sqlite history)"),
-        ("dev_codex_cache", "L1", "Codex Cache (~/.codex/cache)", HOME / ".codex" / "cache", "path_contents", "Regenerable Codex cache (preserves sessions & sqlite history)"),
+        ("dev_cargo_cache", "L1", "Cargo Registry 下载包缓存 (~/.cargo/registry/cache)", HOME / ".cargo" / "registry" / "cache", "path_contents", "Rust crate 下载归档缓存，可安全清理"),
+        ("dev_gradle_caches", "L1", "Gradle 构建与依赖包缓存 (~/.gradle/caches)", HOME / ".gradle" / "caches", "path_contents", "Gradle 本地依赖包缓存，下次构建时按需下载"),
+        ("dev_bun_cache", "L1", "Bun 包下载缓存 (~/.bun/install/cache)", HOME / ".bun" / "install" / "cache", "path_contents", "Bun 全局安装包缓存"),
+        ("dev_npm_cacache", "L1", "npm 包下载缓存 (~/.npm/_cacache)", HOME / ".npm" / "_cacache", "path_contents", "npm HTTP 下载归档缓存，不影响 node_modules"),
+        ("dev_node_cache", "L1", "Node.js 运行时编译缓存 (~/.cache/node)", HOME / ".cache" / "node", "path_contents", "Node.js 下载与编译缓存"),
+        ("dev_hermes_pnpm", "L1", "Hermes 隔离 pnpm 下载包缓存 (~/.hermes/cache/pnpm)", HOME / ".hermes" / "cache" / "pnpm", "path_contents", "Hermes 隔离包归档缓存，不影响已安装技能与虚拟环境"),
+        ("dev_hermes_uv", "L1", "Hermes 隔离 uv Python 包缓存 (~/.hermes/cache/uv)", HOME / ".hermes" / "cache" / "uv", "path_contents", "Hermes Python wheel 下载缓存，不影响运行环境"),
+        ("dev_codex_cli_cache", "L1", "Codex CLI 更新包缓存 (~/.cache/codex-official-cli)", HOME / ".cache" / "codex-official-cli", "path_contents", "Codex CLI 历史下载包缓存"),
+        ("dev_codex_tmp", "L1", "Codex 临时运行文件 (~/.codex/.tmp)", HOME / ".codex" / ".tmp", "path_contents", "临时运行文件（保留会话记录与数据库）"),
+        ("dev_codex_cache", "L1", "Codex 运行缓存 (~/.codex/cache)", HOME / ".codex" / "cache", "path_contents", "可重建缓存（保留会话记录与数据库）"),
     ]
     for item_id, tier, title, path, action_type, note in extra_dev_paths:
         if not path.exists() or is_whitelisted(str(path), whitelist):
@@ -1362,30 +1558,64 @@ def scan_ai_models(
 ) -> List[ScanItem]:
     items: List[ScanItem] = []
     specs = [
-        ("ai_ollama", "Ollama Local Models (~/.ollama/models)", HOME / ".ollama" / "models", "Use `ollama list` and `ollama rm <model>` to selectively remove"),
-        ("ai_huggingface", "HuggingFace Cache (~/.cache/huggingface)", HOME / ".cache" / "huggingface", "Use `hf cache ls` / `hf cache rm` to selectively remove"),
-        ("ai_lmstudio", "LM Studio Models (~/.lmstudio/models)", HOME / ".lmstudio" / "models", "Manage inside LM Studio to avoid re-downloading multi-GB weights"),
-        ("ai_modelscope", "ModelScope Cache (~/.cache/modelscope)", HOME / ".cache" / "modelscope", "Review and remove unused model folders manually"),
+        ("ai_ollama", "Ollama 本地大模型权重 (~/.ollama/models)", HOME / ".ollama" / "models", "path_contents", "需确认：删除后再次运行对应本地模型需重新拉取"),
+        ("ai_huggingface", "HuggingFace 模型权重缓存 (~/.cache/huggingface)", HOME / ".cache" / "huggingface", "path_contents", "需确认：本地推理/训练下载的权重缓存"),
+        ("ai_lmstudio", "LM Studio 模型库 (~/.lmstudio/models)", HOME / ".lmstudio" / "models", "path_contents", "需确认：本地 GGUF 模型文件"),
+        ("ai_modelscope", "ModelScope 模型缓存 (~/.cache/modelscope)", HOME / ".cache" / "modelscope", "path_contents", "需确认：魔搭社区下载的模型缓存"),
+        ("ai_realesrgan", "Real-ESRGAN 超分模型缓存 (~/.cache/realesrgan)", HOME / ".cache" / "realesrgan", "path_contents", "需确认：视频/图像超分权重缓存，下次使用自动重下"),
+        ("ai_codex_images", "Codex 历史生成图片缓存 (~/.codex/generated_images)", HOME / ".codex" / "generated_images", "path_contents", "需确认：历史 AI 生成图片副本"),
+        ("ai_hermes_snaps", "Hermes 历史状态快照备份 (~/.hermes/state-snapshots)", HOME / ".hermes" / "state-snapshots", "path_contents", "需确认：历史状态自动快照备份（不影响当前运行库）"),
     ]
-    for item_id, title, path, note in specs:
+    for item_id, title, path, act_t, note in specs:
         if not path.exists() or is_whitelisted(str(path), whitelist):
             continue
-        size_b, dl = calc_path_size(path, perm_errors)
+        size_b, dl = calc_path_size(path, perm_errors, max_depth=10)
         if size_b < min_bytes:
             continue
         items.append(
             ScanItem(
                 id=item_id,
                 category="ai",
-                tier="L3",
+                tier="L2",
                 title=title,
                 size_bytes=size_b,
-                action_type="advisory",
+                action_type=act_t,
                 target_path=str(path),
                 note=note,
                 dataless_skipped=dl,
+                quick_eligible=False,
             )
         )
+
+    hermes_dir = HOME / ".hermes"
+    if hermes_dir.exists():
+        b_idx = 0
+        try:
+            for bak in hermes_dir.glob("state.db.bak-*"):
+                if not bak.is_file() or is_whitelisted(str(bak), whitelist):
+                    continue
+                try:
+                    st = bak.lstat()
+                except OSError:
+                    continue
+                sb = int(st.st_blocks) * 512
+                if sb >= min_bytes:
+                    b_idx += 1
+                    items.append(
+                        ScanItem(
+                            id=f"ai_hermes_dbbak_{b_idx:02d}",
+                            category="ai",
+                            tier="L2",
+                            title=f"Hermes 旧版数据库备份 ({bak.name})",
+                            size_bytes=sb,
+                            action_type="path_item",
+                            target_path=str(bak),
+                            note="需确认：旧版本升级遗留的 SQLite 备份文件（当前 state.db 不受影响）",
+                            quick_eligible=False,
+                        )
+                    )
+        except OSError:
+            pass
     return items
 
 
@@ -1444,10 +1674,9 @@ def scan_system_and_media(
             )
         )
 
-    # Old DMG/PKG installers in ~/Downloads (>30 days)
+    # DMG/PKG/ISO installers in ~/Downloads (manual selection only, excluded from unattended auto-guard)
     downloads = HOME / "Downloads"
     if downloads.exists():
-        cutoff = time.time() - 30 * 86400
         idx = 0
         try:
             for entry in downloads.iterdir():
@@ -1461,23 +1690,25 @@ def scan_system_and_media(
                     st = os.lstat(entry)
                 except OSError:
                     continue
-                if is_dataless(st) or st.st_mtime > cutoff:
+                if is_dataless(st):
                     continue
                 size_b = int(st.st_blocks) * 512
                 if size_b < min_bytes:
                     continue
-                age_days = int((time.time() - st.st_mtime) // 86400)
+                age_days = max(0, int((time.time() - st.st_mtime) // 86400))
+                age_str = f"{age_days}天前" if age_days > 0 else "近期"
                 idx += 1
                 items.append(
                     ScanItem(
                         id=f"sys_installer_{idx:02d}",
                         category="system",
                         tier="L2",
-                        title=f"Old Installer ({age_days}d): {entry.name}",
+                        title=f"下载目录安装包 ({age_str}) · {entry.name}",
                         size_bytes=size_b,
                         action_type="path_item",
                         target_path=str(entry),
-                        note="Installer package in ~/Downloads untouched for >30 days",
+                        note="需确认：软件安装完成后即可安全删除对应的 .dmg / .pkg 镜像包",
+                        quick_eligible=False,
                     )
                 )
         except PermissionError:
@@ -1510,7 +1741,7 @@ def scan_orphans(
     whitelist: Sequence[str],
     perm_errors: List[str],
 ) -> List[ScanItem]:
-    """Heuristic orphan detector (strictly L3 Advisory)."""
+    """Deep orphan detector across Application Support, Containers, Group Containers & uninstalled IDE dot-dirs (L2 manual confirm)."""
     bundle_ids, app_names = get_installed_apps_metadata()
     if not bundle_ids and not app_names:
         return []
@@ -1522,25 +1753,37 @@ def scan_orphans(
         "fileprovider", "clouddocs", "addressbook", "callhistorydb",
         "icdd", "pip", "uv", "npm", "pnpm", "yarn", "homebrew", "gemini",
         "antigravity", "codex", "claude", "openai", "playwright", "ms-playwright",
+        "orca", "hermes", "opencode", "qwen", "qoder", "gflow", "cua",
+        "openmenubar", "dongtaizhuomian", "tenvideo", "wwmapp", "wework",
+        "wecom", "xinwechat", "微信开发者工具", "wechatwebdevtools", "wps", "kingsoft", "nemux", "mumu", "citro",
+        "ego", "clash", "quantumult", "shadowrocket", "windscribe", "telegram",
+        "doubao", "manus", "alimail", "obsidian", "cocos", "t3code",
+        "pyinstaller", "undetected_chromedriver", "memory-guard", "funning0423",
     }
 
     items: List[ScanItem] = []
     idx = 0
+    min_orphan_bytes = max(min_bytes, 15 * 1024 * 1024)
     scan_roots = [
         ("Application Support", HOME / "Library" / "Application Support"),
-        ("Saved State", HOME / "Library" / "Saved Application State"),
+        ("沙盒容器 Containers", HOME / "Library" / "Containers"),
+        ("共享容器 Group Containers", HOME / "Library" / "Group Containers"),
+        ("窗口状态 Saved State", HOME / "Library" / "Saved Application State"),
     ]
     for label, root in scan_roots:
         if not root.exists():
             continue
+        is_group_container = (root.name == "Group Containers")
         try:
             for entry in root.iterdir():
-                if not entry.is_dir() or is_whitelisted(str(entry), whitelist):
+                if not entry.is_dir() or entry.is_symlink() or is_whitelisted(str(entry), whitelist):
+                    continue
+                # Note: Group Containers root is in FORBIDDEN_SUBTREES for unattended safety, so skip Group Containers in cleanable list unless advisory
+                if is_group_container:
                     continue
                 low = entry.name.lower().removesuffix(".savedstate")
                 if any(v in low for v in ignored_vendors):
                     continue
-                # Match against installed apps
                 matched = False
                 if low in bundle_ids or low in app_names:
                     matched = True
@@ -1557,25 +1800,57 @@ def scan_orphans(
                 if matched:
                     continue
 
-                size_b, dl = calc_path_size(entry, perm_errors)
-                if size_b < max(min_bytes, 50 * 1024 * 1024):  # >=50MB threshold for cleaner signal
+                size_b, dl = calc_path_size(entry, perm_errors, max_depth=8)
+                if size_b < min_orphan_bytes:
                     continue
                 idx += 1
                 items.append(
                     ScanItem(
                         id=f"orphan_{idx:02d}",
                         category="orphans",
-                        tier="L3",
-                        title=f"Possible Orphan ({label}): {entry.name}",
+                        tier="L2",
+                        title=f"已卸载软件残留 ({label}) · {entry.name}",
                         size_bytes=size_b,
-                        action_type="advisory",
+                        action_type="path_item",
                         target_path=str(entry),
-                        note="Heuristic match (not found in /Applications); verify manually before deleting (could belong to a CLI tool or helper)",
+                        note="需确认：未在 /Applications 检测到对应软件，若确认已卸载可勾选彻底清理",
                         dataless_skipped=dl,
+                        quick_eligible=False,
                     )
                 )
         except PermissionError:
             perm_errors.append(str(root))
+
+    # Known heavy IDE/desktop dot-folders in ~ when corresponding .app is uninstalled
+    dot_orphan_candidates = [
+        (".trae-cn", ["trae"], "Trae 国内版 IDE 残留 (~/.trae-cn)"),
+        (".trae", ["trae"], "Trae IDE 残留 (~/.trae)"),
+        (".codebuddy", ["codebuddy"], "腾讯云 CodeBuddy 残留 (~/.codebuddy)"),
+        (".kimi-work", ["kimi"], "Kimi 桌面工作台残留 (~/.kimi-work)"),
+    ]
+    for dot_name, app_tokens, dot_title in dot_orphan_candidates:
+        dp = HOME / dot_name
+        if not dp.exists() or not dp.is_dir() or is_whitelisted(str(dp), whitelist):
+            continue
+        if any(any(tok in n for tok in app_tokens) for n in app_names) or any(any(tok in b for tok in app_tokens) for b in bundle_ids):
+            continue
+        sb, dl = calc_path_size(dp, perm_errors, max_depth=8)
+        if sb >= min_orphan_bytes:
+            idx += 1
+            items.append(
+                ScanItem(
+                    id=f"orphan_{idx:02d}",
+                    category="orphans",
+                    tier="L2",
+                    title=dot_title,
+                    size_bytes=sb,
+                    action_type="path_item",
+                    target_path=str(dp),
+                    note="需确认：对应桌面客户端已不在应用程序目录，若不再使用可勾选清理",
+                    dataless_skipped=dl,
+                    quick_eligible=False,
+                )
+            )
     return items
 
 

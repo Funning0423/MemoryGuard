@@ -19,15 +19,41 @@ final class SmartCleanViewModel: ObservableObject {
     @Published var selectedIds: Set<String> = []
     @Published var isScanning: Bool = false
     @Published var isCleaning: Bool = false
-    @Published var deepScanMode: Bool = false
+    @Published var deepScanMode: Bool = true
     @Published var bannerNote: String? = nil
 
     private var scriptPath: String {
         CleanerScriptLocator.scriptPath
     }
 
+    var discoveredTotalBytes: Int64 {
+        items.reduce(0) { $0 + $1.sizeBytes }
+    }
+
     var selectedTotalBytes: Int64 {
         items.filter { selectedIds.contains($0.id) }.reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    var unselectedReviewBytes: Int64 {
+        max(0, discoveredTotalBytes - selectedTotalBytes)
+    }
+
+    func selectOnlySafeItems() {
+        var safeSet: Set<String> = []
+        for it in items where it.quickEligible && !(it.running && it.strictGuard) && it.id != "dev_pnpm" {
+            safeSet.insert(it.id)
+        }
+        selectedIds = safeSet
+    }
+
+    func toggleCategoryGroup(_ group: [ScannedJunkItem]) {
+        let unlocked = group.filter { !($0.running && $0.strictGuard) }
+        let allSelected = !unlocked.isEmpty && unlocked.allSatisfy { selectedIds.contains($0.id) }
+        if allSelected {
+            for it in unlocked { selectedIds.remove(it.id) }
+        } else {
+            for it in unlocked { selectedIds.insert(it.id) }
+        }
     }
 
     func runScan() {
@@ -39,7 +65,7 @@ final class SmartCleanViewModel: ObservableObject {
         let cats = isDeep
             ? "caches,logs,browsers,im,dev,ai,system,orphans"
             : "caches,logs,browsers,im,dev,system"
-        let minMB = isDeep ? "2" : "10"
+        let minMB = isDeep ? "3" : "8"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let outData = Self.execPython(args: [sp, "scan", "--categories", cats, "--min-mb", minMB, "--json"])
             var parsed: [ScannedJunkItem] = []
@@ -50,7 +76,10 @@ final class SmartCleanViewModel: ObservableObject {
                 for it in arr {
                     let tier = (it["tier"] as? String) ?? "L2"
                     let act = (it["action_type"] as? String) ?? ""
-                    if act == "advisory" || (!isDeep && tier == "L3") { continue }
+                    let qe = (it["quick_eligible"] as? Bool) ?? true
+                    if act == "advisory" { continue }
+                    if !isDeep && !qe { continue }
+
                     let id = (it["id"] as? String) ?? UUID().uuidString
                     let cat = (it["category"] as? String) ?? "caches"
                     let rawTitle = (it["title"] as? String) ?? id
@@ -59,7 +88,7 @@ final class SmartCleanViewModel: ObservableObject {
                     let note = (it["note"] as? String) ?? ""
                     let run = (it["running"] as? Bool) ?? false
                     let strict = (it["strict_running_guard"] as? Bool) ?? false
-                    let qe = (it["quick_eligible"] as? Bool) ?? true
+
                     let item = ScannedJunkItem(
                         id: id, category: cat, tier: tier,
                         title: AuditStore.cleanItemTitle(rawTitle),
@@ -71,6 +100,10 @@ final class SmartCleanViewModel: ObservableObject {
                         autoSel.insert(id)
                     }
                 }
+            }
+            parsed.sort {
+                if $0.sizeBytes != $1.sizeBytes { return $0.sizeBytes > $1.sizeBytes }
+                return $0.title < $1.title
             }
             DispatchQueue.main.async {
                 self?.items = parsed
@@ -95,7 +128,7 @@ final class SmartCleanViewModel: ObservableObject {
             }
             DispatchQueue.main.async {
                 self?.isCleaning = false
-                self?.bannerNote = delta > 0 ? "清理完成，实际净释放 \(ByteFmt.string(delta))" : "选中缓存清理完成"
+                self?.bannerNote = delta > 0 ? "清理完成，实际净释放 \(ByteFmt.string(delta))" : "选中项目清理完成"
                 onDone()
                 self?.runScan()
             }
@@ -124,16 +157,29 @@ struct SmartCleanView: View {
     @StateObject private var vm = SmartCleanViewModel()
     @ObservedObject var historyVM: HistoryViewModel
 
-    private let categoryOrder: [(String, String, String)] = [
+    private let categoryMeta: [(String, String, String)] = [
         ("im", "即时通讯与办公缓存（微信 / 企业微信 / 飞书）", "message.fill"),
-        ("browsers", "浏览器与桌面应用内核缓存", "globe"),
-        ("caches", "系统与用户应用缓存", "internaldrive"),
-        ("dev", "开发者工具链与闲置项目依赖", "hammer.fill"),
-        ("ai", "AI 模型与推理工具缓存（需手动勾选）", "cpu.fill"),
-        ("orphans", "已卸载应用残留孤儿目录（深度扫描 · 需手动核对）", "puzzlepiece.extension.fill"),
-        ("logs", "应用日志与崩溃诊断报告", "doc.text.fill"),
-        ("system", "废纸篓与超期安装包", "trash.fill")
+        ("browsers", "浏览器与桌面应用内核缓存（含多 Profile 离线与更新包）", "globe"),
+        ("dev", "开发者工具链、隔离包缓存与闲置依赖", "hammer.fill"),
+        ("orphans", "已卸载软件残留孤儿目录（需手动确认）", "puzzlepiece.extension.fill"),
+        ("ai", "AI 模型权重与历史快照备份（需手动确认）", "cpu.fill"),
+        ("system", "废纸篓与下载目录安装包镜像", "trash.fill"),
+        ("caches", "系统与沙盒通用缓存", "internaldrive"),
+        ("logs", "应用运行诊断日志与崩溃转储", "doc.text.fill")
     ]
+
+    private var sortedCategoryGroups: [(String, String, String, [ScannedJunkItem], Int64)] {
+        var result: [(String, String, String, [ScannedJunkItem], Int64)] = []
+        for (catKey, catTitle, icon) in categoryMeta {
+            let group = vm.items.filter { $0.category == catKey }
+            if !group.isEmpty {
+                let sum = group.reduce(0) { $0 + $1.sizeBytes }
+                result.append((catKey, catTitle, icon, group, sum))
+            }
+        }
+        result.sort { $0.4 > $1.4 }
+        return result
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -142,7 +188,7 @@ struct SmartCleanView: View {
             if vm.isScanning {
                 VStack(spacing: 12) {
                     ProgressView().controlSize(.regular)
-                    Text("正在按 APFS 物理块深度扫描可清理垃圾与闲置依赖…")
+                    Text("正在全盘深挖多层应用缓存、WebKit/IM 缓存、隔离包与卸载残留…")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                 }
@@ -154,7 +200,7 @@ struct SmartCleanView: View {
                         .foregroundStyle(Color.green)
                     Text("你的 Mac 目前非常干净")
                         .font(.system(size: 15, weight: .semibold))
-                    Text("未发现大于 10 MB 的可清理缓存或垃圾项")
+                    Text("未发现达到阈值的可清理缓存或残留项")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
@@ -170,11 +216,8 @@ struct SmartCleanView: View {
                                 .padding(.vertical, 8)
                                 .background(RoundedRectangle(cornerRadius: 9).fill(Color.green.opacity(0.1)))
                         }
-                        ForEach(categoryOrder, id: \.0) { (catKey, catTitle, icon) in
-                            let group = vm.items.filter { $0.category == catKey }
-                            if !group.isEmpty {
-                                categorySection(title: catTitle, icon: icon, group: group)
-                            }
+                        ForEach(sortedCategoryGroups, id: \.0) { (_, catTitle, icon, group, sum) in
+                            categorySection(title: catTitle, icon: icon, group: group, sum: sum)
                         }
                     }
                     .padding(20)
@@ -185,40 +228,57 @@ struct SmartCleanView: View {
     }
 
     private var topActionBar: some View {
-        HStack(spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("智能深度清理")
-                    .font(.system(size: 15, weight: .semibold))
-                Text("已勾选 \(vm.selectedIds.count) 项 · 预计可释放 \(ByteFmt.string(vm.selectedTotalBytes))（严格保护聊天记录、登录态与云端占位符）")
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text("智能深度清理")
+                        .font(.system(size: 15, weight: .semibold))
+                    if !vm.items.isEmpty {
+                        Text("共发现 \(ByteFmt.string(vm.discoveredTotalBytes))")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                    }
+                }
+                Text(summarySubtitle)
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Spacer()
-            Picker("", selection: Binding(
-                get: { vm.deepScanMode },
-                set: { val in
-                    vm.deepScanMode = val
-                    vm.runScan()
-                }
-            )) {
-                Text("标准扫描").tag(false)
-                Text("深度扫描").tag(true)
+            Spacer(minLength: 8)
+
+            HStack(spacing: 2) {
+                modePill(title: "标准安全", isDeep: false)
+                modePill(title: "全盘深挖", isDeep: true)
             }
-            .pickerStyle(.segmented)
-            .frame(width: 148)
+            .padding(2.5)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+            .fixedSize()
             .disabled(vm.isScanning || vm.isCleaning)
 
+            Button("仅选安全项") { vm.selectOnlySafeItems() }
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(vm.items.isEmpty || vm.isScanning || vm.isCleaning)
+
             Button("重新扫描") { vm.runScan() }
+                .controlSize(.small)
+                .fixedSize()
                 .disabled(vm.isScanning || vm.isCleaning)
+
             Button(action: {
                 vm.cleanSelected { historyVM.reload() }
             }) {
                 HStack(spacing: 5) {
                     if vm.isCleaning { ProgressView().controlSize(.small) }
-                    Text(vm.isCleaning ? "正在清理…" : "清理选中项")
+                    Text(vm.isCleaning ? "清理中…" : "清理 (\(ByteFmt.compact(vm.selectedTotalBytes)))")
                 }
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .fixedSize()
             .disabled(vm.selectedIds.isEmpty || vm.isScanning || vm.isCleaning)
         }
         .padding(.horizontal, 20)
@@ -226,18 +286,65 @@ struct SmartCleanView: View {
         .background(.bar)
     }
 
-    private func categorySection(title: String, icon: String, group: [ScannedJunkItem]) -> some View {
-        let sum = group.reduce(0) { $0 + $1.sizeBytes }
+    private var summarySubtitle: String {
+        let selStr = "已勾选 \(vm.selectedIds.count) 项（预计释放 \(ByteFmt.string(vm.selectedTotalBytes))）"
+        if vm.unselectedReviewBytes > 10_485_760 {
+            return "\(selStr) · 另有 \(ByteFmt.string(vm.unselectedReviewBytes)) 待确认大项可按需勾选"
+        }
+        return selStr
+    }
+
+    private func modePill(title: String, isDeep: Bool) -> some View {
+        let active = (vm.deepScanMode == isDeep)
+        return Button(action: {
+            guard vm.deepScanMode != isDeep else { return }
+            vm.deepScanMode = isDeep
+            vm.runScan()
+        }) {
+            Text(title)
+                .font(.system(size: 11.5, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? .primary : .secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(active ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                        .shadow(color: active ? Color.black.opacity(0.08) : .clear, radius: 1.5, x: 0, y: 0.5)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+extension SmartCleanView {
+    func categorySection(title: String, icon: String, group: [ScannedJunkItem], sum: Int64) -> some View {
+        let unlocked = group.filter { !($0.running && $0.strictGuard) }
+        let allSel = !unlocked.isEmpty && unlocked.allSatisfy { vm.selectedIds.contains($0.id) }
+
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: icon).font(.system(size: 12)).foregroundStyle(Color.accentColor)
                 Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.secondary)
                 Spacer()
-                Text(ByteFmt.string(sum)).font(.system(size: 12, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
+                if !unlocked.isEmpty {
+                    Button(allSel ? "取消本组" : "全选本组") {
+                        vm.toggleCategoryGroup(group)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.trailing, 8)
+                }
+                Text(ByteFmt.string(sum))
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
             }
+
             VStack(spacing: 0) {
                 ForEach(Array(group.enumerated()), id: \.element.id) { idx, it in
                     let locked = it.running && it.strictGuard
+                    let needsReview = !it.quickEligible
                     HStack(spacing: 10) {
                         Toggle("", isOn: Binding(
                             get: { vm.selectedIds.contains(it.id) },
@@ -248,36 +355,60 @@ struct SmartCleanView: View {
                         .labelsHidden()
                         .disabled(locked)
 
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 2.5) {
                             HStack(spacing: 6) {
-                                Text(it.title).font(.system(size: 12.5, weight: .medium))
+                                Text(it.title)
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .lineLimit(1)
                                 if locked {
-                                    Text("运行保护中").font(.system(size: 10, weight: .medium)).foregroundStyle(.orange)
-                                        .padding(.horizontal, 6).padding(.vertical, 1)
+                                    Text("运行保护中")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(.orange)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
                                         .background(Capsule().fill(Color.orange.opacity(0.12)))
+                                } else if needsReview {
+                                    Text("需确认")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.orange)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(Color.orange.opacity(0.13)))
                                 }
                             }
-                            Text(it.targetPath ?? it.note)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            if needsReview && !it.note.isEmpty {
+                                Text(it.note)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            if let tp = it.targetPath {
+                                Text(tp)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                         }
-                        Spacer()
+
+                        Spacer(minLength: 8)
+
                         Text(it.id == "dev_pnpm" ? "按引用裁剪" : ByteFmt.string(it.sizeBytes))
-                            .font(.system(size: 12, weight: .medium, design: .rounded))
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12.5, weight: it.sizeBytes >= 209_715_200 ? .semibold : .medium, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(it.sizeBytes >= 524_288_000 ? Color.orange : .secondary)
+
                         if let tp = it.targetPath {
                             Button(action: { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: tp) }) {
                                 Image(systemName: "folder").font(.system(size: 11.5))
                             }
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
-                            .help("在访达中显示")
+                            .help("在访达中定位预览")
                         }
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 8.5)
                     if idx < group.count - 1 { Divider().padding(.leading, 38) }
                 }
             }

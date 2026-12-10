@@ -1,0 +1,8 @@
+build/
+.build/
+DerivedData/
+.DS_Store
+*.swp
+*.icns
+*.iconset/
+*.app/

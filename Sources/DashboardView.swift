@@ -1,0 +1,522 @@
+import AppKit
+import SwiftUI
+
+struct MemoryRingGauge: View {
+    let mem: MemorySnapshot
+
+    private var activeFrac: Double { mem.totalBytes > 0 ? Double(mem.activeBytes) / Double(mem.totalBytes) : 0 }
+    private var wiredFrac: Double { mem.totalBytes > 0 ? Double(mem.wiredBytes) / Double(mem.totalBytes) : 0 }
+    private var compFrac: Double { mem.totalBytes > 0 ? Double(mem.compressedBytes) / Double(mem.totalBytes) : 0 }
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.primary.opacity(0.08), lineWidth: 16)
+
+            Circle()
+                .trim(from: 0, to: min(0.98, activeFrac))
+                .stroke(Color.blue, style: StrokeStyle(lineWidth: 16, lineCap: .butt))
+                .rotationEffect(.degrees(-90))
+
+            Circle()
+                .trim(from: min(0.98, activeFrac), to: min(0.99, activeFrac + wiredFrac))
+                .stroke(Color.cyan, style: StrokeStyle(lineWidth: 16, lineCap: .butt))
+                .rotationEffect(.degrees(-90))
+
+            Circle()
+                .trim(from: min(0.99, activeFrac + wiredFrac), to: min(1.0, activeFrac + wiredFrac + compFrac))
+                .stroke(Color.indigo, style: StrokeStyle(lineWidth: 16, lineCap: .butt))
+                .rotationEffect(.degrees(-90))
+
+            VStack(spacing: 3) {
+                Text(ByteFmt.string(mem.availableBytes))
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+                Text("可用内存")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text("总共 \(ByteFmt.string(mem.totalBytes))")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(width: 152, height: 152)
+        .animation(.easeInOut(duration: 0.35), value: mem.availableBytes)
+    }
+}
+
+struct SystemDashboardView: View {
+    @ObservedObject var monitor = SystemMonitorEngine.shared
+    @ObservedObject var historyVM: HistoryViewModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                bentoHealthRow
+                HStack(alignment: .top, spacing: 16) {
+                    memoryBreakdownCard
+                        .frame(width: 286)
+                    appMemoryLeaderboardCard
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .padding(20)
+        }
+        .onAppear { monitor.startMonitoring() }
+        .onDisappear { monitor.stopMonitoring() }
+        .alert(item: $monitor.appToConfirmDevQuit) { devApp in
+            Alert(
+                title: Text("确认关闭「\(devApp.name)」？"),
+                message: Text("该应用可能是当前正在运行的开发/工作环境（占用 \(ByteFmt.string(devApp.footprintBytes))）。"),
+                primaryButton: .destructive(Text("关闭应用")) { monitor.quitApp(devApp, force: false) },
+                secondaryButton: .cancel(Text("取消"))
+            )
+        }
+    }
+
+    private var bentoHealthRow: some View {
+        HStack(spacing: 10) {
+            bentoCard(
+                icon: "memorychip", iconColor: monitor.memory.pressurePercent >= 65 ? .orange : .cyan,
+                title: "内存 · Memory",
+                primary: "压力 \(monitor.memory.pressurePercent)%",
+                secondary: "可用 \(ByteFmt.compact(monitor.memory.availableBytes)) · Swap \(ByteFmt.compact(monitor.memory.swapUsedBytes))",
+                actionTitle: monitor.isReclaimingMemory ? "回收中" : "释放",
+                actionDisabled: monitor.isReclaimingMemory
+            ) { monitor.reclaimInactiveMemory() }
+
+            bentoCard(
+                icon: "internaldrive.fill", iconColor: historyVM.disk.availableBytes < 8_589_934_592 ? .orange : .blue,
+                title: "存储 · Storage",
+                primary: ByteFmt.compact(historyVM.disk.availableBytes),
+                secondary: "可用 / 总计 \(ByteFmt.compact(historyVM.disk.totalBytes))",
+                actionTitle: historyVM.isRunningClean ? "清理中" : "清理",
+                actionDisabled: historyVM.isRunningClean
+            ) { historyVM.runQuickCleanNow() }
+
+            bentoCard(
+                icon: "cpu", iconColor: monitor.hardware.cpuLoadPercent >= 80 ? .orange : .indigo,
+                title: "处理器 · CPU",
+                primary: "负载 \(monitor.hardware.cpuLoadPercent)%",
+                secondary: "\(monitor.hardware.coreCount) 核 · \(monitor.hardware.thermalText)",
+                actionTitle: nil, actionDisabled: false, action: nil
+            )
+
+            if monitor.hardware.hasBattery {
+                bentoCard(
+                    icon: "battery.100percent",
+                    iconColor: .green,
+                    title: "电池 · Battery",
+                    primary: "\(monitor.hardware.batteryPercent)% \(monitor.hardware.batteryStateText)",
+                    secondary: "外接电源与电池健康正常",
+                    actionTitle: nil, actionDisabled: false, action: nil
+                )
+            }
+
+            bentoCard(
+                icon: "arrow.up.arrow.down.circle.fill",
+                iconColor: .teal,
+                title: "网络 · Network",
+                primary: "下载 ↓ \(ByteFmt.string(monitor.hardware.netDownBytesPerSec))/s",
+                secondary: "上传 ↑ \(ByteFmt.string(monitor.hardware.netUpBytesPerSec))/s",
+                actionTitle: nil, actionDisabled: false, action: nil
+            )
+        }
+    }
+
+    private func bentoCard(
+        icon: String, iconColor: Color, title: String, primary: String, secondary: String,
+        actionTitle: String?, actionDisabled: Bool, action: (() -> Void)?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(iconColor)
+                Text(title)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if let actTitle = actionTitle, let act = action {
+                    Button(actTitle, action: act)
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(actionDisabled)
+                }
+            }
+            Spacer(minLength: 0)
+            Text(primary)
+                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .lineLimit(1)
+            Text(secondary)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, minHeight: 86, maxHeight: 86, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.primary.opacity(0.035)))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+    }
+}
+
+extension SystemDashboardView {
+    var memoryBreakdownCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("内存状态")
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Button(action: { monitor.reclaimInactiveMemory() }) {
+                    Text(monitor.isReclaimingMemory ? "正在优化…" : "释放可清除内存")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(monitor.isReclaimingMemory)
+            }
+
+            HStack {
+                Spacer()
+                MemoryRingGauge(mem: monitor.memory)
+                Spacer()
+            }
+            .padding(.vertical, 4)
+
+            VStack(spacing: 9) {
+                legendRow(color: .blue, label: "活跃内存 (Active)", value: ByteFmt.string(monitor.memory.activeBytes))
+                legendRow(color: .cyan, label: "联动内存 (Wired)", value: ByteFmt.string(monitor.memory.wiredBytes))
+                legendRow(color: .indigo, label: "被压缩 (Compressed)", value: ByteFmt.string(monitor.memory.compressedBytes))
+                legendRow(color: .secondary.opacity(0.45), label: "缓存文件 (可随时回收)", value: ByteFmt.string(monitor.memory.cachedFilesBytes))
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                miniStatBox(title: "内存压力", value: "\(monitor.memory.pressurePercent)%", tint: monitor.memory.pressurePercent >= 65 ? .orange : .primary)
+                miniStatBox(title: "交换分区 (Swap)", value: ByteFmt.string(monitor.memory.swapUsedBytes), tint: monitor.memory.swapUsedBytes > 6_442_450_944 ? .orange : .primary)
+            }
+
+            Text(monitor.lastMemoryActionNote ?? monitor.memory.pressureLevelText)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.03)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+    }
+
+    var appMemoryLeaderboardCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("应用内存占用排行 · App Memory Footprint")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("点击应用行展开子进程 · 点击「问 AI」或右键可查看任意进程作用与关闭影响")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(action: { monitor.refreshAll() }) {
+                    Label("刷新", systemImage: "arrow.clockwise")
+                        .font(.system(size: 11.5))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            VStack(spacing: 0) {
+                ForEach(Array(monitor.topApps.prefix(16).enumerated()), id: \.element.id) { idx, app in
+                    appMemoryRow(app)
+                    if idx < min(15, monitor.topApps.count - 1) {
+                        Divider().padding(.leading, 50)
+                    }
+                }
+            }
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.02)))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.03)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+    }
+
+    private func appMemoryRow(_ app: RunningAppMemoryItem) -> some View {
+        let isHeavy = app.footprintBytes >= 1_073_741_824
+        let needsForce = monitor.pendingForceQuitIds.contains(app.id)
+        let expandable = app.subProcesses.count > 1
+        let isExpanded = expandable && monitor.expandedGroupIds.contains(app.id)
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                if expandable {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .frame(width: 12)
+                } else {
+                    Spacer().frame(width: 12)
+                }
+
+                Image(nsImage: app.icon)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 28, height: 28)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(app.name)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .lineLimit(1)
+                        if expandable {
+                            HStack(spacing: 3) {
+                                Text("\(app.processCount) 进程")
+                                Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 8, weight: .bold))
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(isExpanded ? Color.accentColor : .secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(isExpanded ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)))
+                        }
+                    }
+                    Text(app.roleSubtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                Spacer(minLength: 8)
+
+                Button(action: { AIProcessAdvisor.shared.inspectApp(app) }) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("问 AI")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+                .help("问问 AI：这个进程起什么作用？关掉会有什么影响？")
+
+                Text(ByteFmt.compact(app.footprintBytes))
+                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(isHeavy ? Color.orange : .primary)
+                    .frame(minWidth: 68, alignment: .trailing)
+
+                if app.canTerminate {
+                    if needsForce {
+                        Button(role: .destructive, action: { monitor.quitApp(app, force: true) }) {
+                            Text("强制退出")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color.red)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    } else {
+                        Button(action: {
+                            if app.isProtectedDevApp {
+                                monitor.appToConfirmDevQuit = app
+                            } else {
+                                monitor.quitApp(app, force: false)
+                            }
+                        }) {
+                            Text("关闭")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                } else {
+                    Text("系统服务")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 52, alignment: .trailing)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if expandable {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        monitor.toggleGroupExpanded(app.id)
+                    }
+                }
+            }
+            .contextMenu {
+                Button {
+                    AIProcessAdvisor.shared.inspectApp(app)
+                } label: {
+                    Label("✦ 问问 AI：进程作用与关闭影响", systemImage: "sparkles")
+                }
+                if expandable {
+                    Button(isExpanded ? "收起内部子进程" : "展开内部子进程 (\(app.processCount))") {
+                        monitor.toggleGroupExpanded(app.id)
+                    }
+                }
+                if app.canTerminate {
+                    Divider()
+                    Button(role: .destructive) {
+                        if app.isProtectedDevApp {
+                            monitor.appToConfirmDevQuit = app
+                        } else {
+                            monitor.quitApp(app, force: needsForce)
+                        }
+                    } label: {
+                        Label(needsForce ? "强制退出 \(app.name)" : "关闭 \(app.name)", systemImage: "xmark.circle")
+                    }
+                }
+            }
+
+            if isExpanded {
+                subProcessTray(for: app)
+            }
+        }
+    }
+
+    private func subProcessTray(for app: RunningAppMemoryItem) -> some View {
+        let showAll = monitor.showAllSubProcsIds.contains(app.id)
+        let majorLimit = 6
+        let visibleSubs = showAll ? app.subProcesses : Array(app.subProcesses.prefix(majorLimit))
+        let hiddenCount = max(0, app.subProcesses.count - visibleSubs.count)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(visibleSubs.enumerated()), id: \.element.id) { sIdx, sub in
+                let forceSub = monitor.pendingForceKillPids.contains(sub.pid)
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(sub.isMainProcess ? Color.accentColor : Color.secondary.opacity(0.45))
+                        .frame(width: 5.5, height: 5.5)
+
+                    VStack(alignment: .leading, spacing: 1.5) {
+                        HStack(spacing: 6) {
+                            Text(sub.title)
+                                .font(.system(size: 11.5, weight: sub.isMainProcess ? .semibold : .medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if sub.isMainProcess {
+                                Text("主进程")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(Color.accentColor)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 0.5)
+                                    .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                            }
+                        }
+                        Text(sub.detail)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Button(action: { AIProcessAdvisor.shared.inspectSubProcess(sub, parentName: app.name) }) {
+                        HStack(spacing: 2.5) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text("问 AI")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.10)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("问问 AI：该子进程起什么作用？结束它会有什么影响？")
+
+                    Text(ByteFmt.compact(sub.footprintBytes))
+                        .font(.system(size: 11.5, weight: .medium, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+
+                    if sub.canTerminate {
+                        Button(action: { monitor.quitSingleProcess(sub, force: forceSub) }) {
+                            Text(forceSub ? "强杀" : "结束")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(forceSub ? Color.red : .primary)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(.leading, 42)
+                .padding(.trailing, 14)
+                .padding(.vertical, 6)
+                .contentShape(Rectangle())
+                .contextMenu {
+                    Button {
+                        AIProcessAdvisor.shared.inspectSubProcess(sub, parentName: app.name)
+                    } label: {
+                        Label("✦ 问问 AI：子进程作用与关闭影响", systemImage: "sparkles")
+                    }
+                    if sub.canTerminate {
+                        Divider()
+                        Button(role: .destructive) {
+                            monitor.quitSingleProcess(sub, force: forceSub)
+                        } label: {
+                            Label(forceSub ? "强杀子进程 (PID \(sub.pid))" : "结束子进程 (PID \(sub.pid))", systemImage: "xmark.circle")
+                        }
+                    }
+                }
+
+                if sIdx < visibleSubs.count - 1 {
+                    Divider().padding(.leading, 56)
+                }
+            }
+
+            if hiddenCount > 0 || showAll {
+                HStack {
+                    Button(action: {
+                        if showAll {
+                            monitor.showAllSubProcsIds.remove(app.id)
+                        } else {
+                            monitor.showAllSubProcsIds.insert(app.id)
+                        }
+                    }) {
+                        Text(showAll ? "收起轻量辅助进程" : "展开其余 \(hiddenCount) 个轻量辅助进程…")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                }
+                .padding(.leading, 56)
+                .padding(.vertical, 6)
+            }
+        }
+        .background(Color.primary.opacity(0.03))
+    }
+
+    private func legendRow(color: Color, label: String, value: String) -> some View {
+        HStack(spacing: 8) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).font(.system(size: 12, weight: .semibold, design: .rounded))
+        }
+    }
+
+    private func miniStatBox(title: String, value: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 10.5)).foregroundStyle(.secondary)
+            Text(value).font(.system(size: 14.5, weight: .semibold, design: .rounded)).foregroundStyle(tint)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.035)))
+    }
+}

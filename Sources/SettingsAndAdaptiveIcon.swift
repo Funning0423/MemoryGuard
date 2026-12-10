@@ -244,9 +244,12 @@ final class GuardPreferencesViewModel: ObservableObject {
 
         let cfgURL = configDir.appendingPathComponent("guard_config.json")
         if let data = try? Data(contentsOf: cfgURL),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let nb = obj["notify_on_clean"] as? Bool {
-            notifyBanner = nb
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let nb = obj["notify"] as? Bool {
+                notifyBanner = nb
+            } else if let nbLegacy = obj["notify_on_clean"] as? Bool {
+                notifyBanner = nbLegacy
+            }
         }
 
         let wlURL = configDir.appendingPathComponent("whitelist.json")
@@ -272,7 +275,8 @@ final class GuardPreferencesViewModel: ObservableObject {
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             existing = obj
         }
-        existing["notify_on_clean"] = notifyBanner
+        existing["notify"] = notifyBanner
+        existing.removeValue(forKey: "notify_on_clean")
         if let out = try? JSONSerialization.data(withJSONObject: existing, options: [.prettyPrinted, .sortedKeys]) {
             try? out.write(to: cfgURL, options: .atomic)
         }
@@ -281,6 +285,7 @@ final class GuardPreferencesViewModel: ObservableObject {
         let en = guardEnabled
         let th = thresholdGB
         let iv = intervalSec
+        let nbFlag = notifyBanner ? "--notify" : "--no-notify"
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let proc = Process()
@@ -290,7 +295,8 @@ final class GuardPreferencesViewModel: ObservableObject {
                     script, "guard", "install",
                     "--threshold-gb", String(format: "%.1f", th),
                     "--recover-gb", String(format: "%.1f", th + 0.5),
-                    "--interval-sec", "\(iv)"
+                    "--interval-sec", "\(iv)",
+                    nbFlag
                 ]
             } else {
                 proc.arguments = [script, "guard", "pause"]

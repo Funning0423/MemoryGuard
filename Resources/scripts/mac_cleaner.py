@@ -1022,6 +1022,53 @@ def scan_dev_tools(
             except Exception:
                 pass
 
+    # 1b. macOS DARWIN_USER_CACHE_DIR (/var/folders/.../C) Clang/Swift ModuleCache & Python bytecode
+    rc_dc, darwin_cache_str, _ = run_cmd_capture(["/usr/bin/getconf", "DARWIN_USER_CACHE_DIR"], timeout=4)
+    if rc_dc == 0 and darwin_cache_str.strip():
+        dc_root = Path(darwin_cache_str.strip())
+        apple_compiler_running = match_running_app(["xcode", "swiftc", "swift-frontend", "clang"], running_procs)
+        clang_dirs = [dc_root / "clang" / "ModuleCache", dc_root / "clang" / "ModuleCache.noindex"]
+        for extra_clang in dc_root.glob("org.llvm.clang*"):
+            clang_dirs.append(extra_clang)
+        for idx_c, cdir in enumerate(clang_dirs):
+            if not cdir.exists() or is_whitelisted(str(cdir), whitelist):
+                continue
+            sb, dl = calc_path_size(cdir, perm_errors)
+            if sb >= min_bytes:
+                items.append(
+                    ScanItem(
+                        id="dev_darwin_clang_cache" if idx_c == 0 else f"dev_darwin_clang_cache_{idx_c}",
+                        category="dev",
+                        tier="L2" if apple_compiler_running else "L1",
+                        title="Apple Swift / Clang 编译模块缓存",
+                        size_bytes=sb,
+                        action_type="path_contents",
+                        target_path=str(cdir),
+                        running=bool(apple_compiler_running),
+                        running_matches=apple_compiler_running,
+                        strict_running_guard=True,
+                        note="System compiler module cache in DARWIN_USER_CACHE_DIR; safely regenerated on next build",
+                        dataless_skipped=dl,
+                    )
+                )
+        py_dc = dc_root / "com.apple.python3"
+        if py_dc.exists() and not is_whitelisted(str(py_dc), whitelist):
+            sb, dl = calc_path_size(py_dc, perm_errors)
+            if sb >= min_bytes:
+                items.append(
+                    ScanItem(
+                        id="dev_darwin_py_cache",
+                        category="dev",
+                        tier="L1",
+                        title="macOS Python 字节码缓存",
+                        size_bytes=sb,
+                        action_type="path_contents",
+                        target_path=str(py_dc),
+                        note="Cached .pyc bytecode in DARWIN_USER_CACHE_DIR",
+                        dataless_skipped=dl,
+                    )
+                )
+
     # 2. Homebrew Cache (native CLI)
     if shutil.which("brew"):
         rc, brew_cache, _ = run_cmd_capture(["brew", "--cache"], timeout=8)
@@ -1683,10 +1730,18 @@ def cmd_scan(args: argparse.Namespace) -> int:
             return 2
 
     min_bytes = max(args.min_mb, 0) * 1024 * 1024
-    lock_fd = None if args.dry_run else try_acquire_lock_fd()
-    if not args.dry_run and lock_fd is None:
+    is_dry = getattr(args, "dry_run", False)
+    lock_fd = None if is_dry else try_acquire_lock_fd()
+    if not is_dry and lock_fd is None:
         print("Error: another cleanup is currently running (cleaner.lock held).", file=sys.stderr)
         return 3
+    try:
+        return _run_cmd_scan_body(args, selected, min_bytes)
+    finally:
+        release_lock_fd(lock_fd)
+
+
+def _run_cmd_scan_body(args: argparse.Namespace, selected: List[str], min_bytes: int) -> int:
     running_procs = get_running_processes()
     whitelist = load_whitelist()
     perm_errors: List[str] = []
@@ -2209,10 +2264,10 @@ DEFAULT_GUARD_CONFIG: Dict[str, object] = {
     "threshold_gb": 6.0,
     "recover_gb": 6.5,
     "min_mb": 10,
-    "interval_sec": 300,
-    "cooldown_sec": 1800,
-    "circuit_breaker_min_freed_mb": 200,
-    "circuit_breaker_backoff_sec": 14400,
+    "interval_sec": 180,
+    "cooldown_sec": 600,
+    "circuit_breaker_min_freed_mb": 100,
+    "circuit_breaker_backoff_sec": 1800,
     "include_containers": False,
     "notify": True,
 }
@@ -2298,7 +2353,7 @@ def detect_active_build_families() -> Set[str]:
             active.add("py_pkg")
         elif base in ("cargo", "rustc"):
             active.add("rust")
-        elif base in ("xcodebuild", "swift-build", "swift-package"):
+        elif base in ("xcodebuild", "swift-build", "swift-package", "swiftc", "swift-frontend", "clang"):
             active.add("apple_build")
     return active
 
@@ -2319,9 +2374,12 @@ def is_item_blocked_by_active_build(item: ScanItem, active_builds: Set[str]) -> 
     if "rust" in active_builds and item.id == "dev_cargo_cache":
         return "active Cargo/Rust build running"
     if "apple_build" in active_builds and (
-        item.id in ("dev_xcode_derived", "dev_xcode_simulators") or "org.swift.swiftpm" in tp
+        item.id in ("dev_xcode_derived", "dev_xcode_simulators")
+        or item.id.startswith("dev_darwin_clang_cache")
+        or "org.swift.swiftpm" in tp
+        or "/clang/modulecache" in tp
     ):
-        return "active Xcode/SwiftPM build running"
+        return "active Xcode/Swift/Clang build running"
     return None
 
 
@@ -2365,22 +2423,31 @@ def execute_auto_guard_check(
     state["last_check_at"] = now_iso
     state["last_available_bytes"] = before_avail
 
-    # Hysteresis auto-reset when disk has recovered above recover_gb
-    if before_avail >= recover_bytes and state.get("circuit_open") and not dry_run:
-        state["circuit_open"] = False
-        state["circuit_until_epoch"] = 0
-        state["circuit_reason"] = ""
+    # Sync with C gatekeeper: if GUARD_MUTE_FILE was unlinked (because disk recovered >= recover_gb
+    # or dropped below emergency retrigger floor), or if disk dropped >= 300 MB further since last run,
+    # immediately clear any stale circuit-breaker / cooldown so fresh junk is cleaned without deadlock.
+    last_after = int(state.get("last_after_bytes", 0))
+    dropped_further = (last_after > 0) and ((last_after - before_avail) >= 300 * 1024 * 1024)
+    gate_unmuted = cfg.get("enabled", True) and (not GUARD_MUTE_FILE.exists())
+    if not dry_run and (before_avail >= recover_bytes or gate_unmuted or dropped_further):
+        if state.get("circuit_open") or int(state.get("cooldown_until_epoch", 0)) > now_epoch:
+            state["circuit_open"] = False
+            state["circuit_until_epoch"] = 0
+            state["circuit_reason"] = ""
+            state["cooldown_until_epoch"] = 0
 
     if not cfg.get("enabled", True) and not force:
         state["last_status"] = "paused"
         if not dry_run:
             save_guard_state(state)
+            sync_guard_mute_file(cfg, state)
         return {"action": "guard_check", "status": "paused", "available_bytes": before_avail, "threshold_bytes": threshold_bytes}
 
     if before_avail >= threshold_bytes and not force:
         state["last_status"] = "healthy"
         if not dry_run:
             save_guard_state(state)
+            sync_guard_mute_file(cfg, state)
         return {"action": "guard_check", "status": "healthy", "available_bytes": before_avail, "threshold_bytes": threshold_bytes}
 
     if not force:
@@ -2388,6 +2455,7 @@ def execute_auto_guard_check(
             state["last_status"] = "skipped_circuit_breaker"
             if not dry_run:
                 save_guard_state(state)
+                sync_guard_mute_file(cfg, state)
             return {
                 "action": "guard_check",
                 "status": "skipped_circuit_breaker",
@@ -2399,6 +2467,7 @@ def execute_auto_guard_check(
             state["last_status"] = "skipped_cooldown"
             if not dry_run:
                 save_guard_state(state)
+                sync_guard_mute_file(cfg, state)
             return {
                 "action": "guard_check",
                 "status": "skipped_cooldown",
@@ -2551,13 +2620,15 @@ def is_guard_agent_loaded() -> bool:
 def sync_guard_mute_file(cfg: Dict[str, object], state: Dict[str, object]) -> None:
     ensure_config_dir()
     if not cfg.get("enabled", True):
-        GUARD_MUTE_FILE.write_text("9999999999\n", encoding="utf-8")
+        GUARD_MUTE_FILE.write_text("9999999999 0\n", encoding="utf-8")
         return
     cb_ep = int(state.get("circuit_until_epoch", 0)) if state.get("circuit_open") else 0
     cd_ep = int(state.get("cooldown_until_epoch", 0))
     until_ep = max(cb_ep, cd_ep)
     if until_ep > int(time.time()):
-        GUARD_MUTE_FILE.write_text(f"{until_ep}\n", encoding="utf-8")
+        last_after = int(state.get("last_after_bytes", 0))
+        retrigger_below = max(0, last_after - 300 * 1024 * 1024) if last_after > 0 else 0
+        GUARD_MUTE_FILE.write_text(f"{until_ep} {retrigger_below}\n", encoding="utf-8")
     elif GUARD_MUTE_FILE.exists():
         try:
             GUARD_MUTE_FILE.unlink()
@@ -2725,7 +2796,12 @@ def cmd_guard(args: argparse.Namespace) -> int:
         if args.notify is not None:
             cfg["notify"] = bool(args.notify)
         cfg["enabled"] = True
+        state["circuit_open"] = False
+        state["circuit_until_epoch"] = 0
+        state["circuit_reason"] = ""
+        state["cooldown_until_epoch"] = 0
         save_guard_config(cfg)
+        save_guard_state(state)
         sync_guard_mute_file(cfg, state)
         ok, msg = install_guard_launch_agent(cfg)
         print(f"{'OK' if ok else 'ERROR'}: {msg}")
@@ -2739,6 +2815,12 @@ def cmd_guard(args: argparse.Namespace) -> int:
 
     if act in ("pause", "resume"):
         cfg["enabled"] = (act == "resume")
+        if cfg["enabled"]:
+            state["circuit_open"] = False
+            state["circuit_until_epoch"] = 0
+            state["circuit_reason"] = ""
+            state["cooldown_until_epoch"] = 0
+            save_guard_state(state)
         save_guard_config(cfg)
         sync_guard_mute_file(cfg, state)
         print(f"Auto-Guard {'RESUMED (enabled=True)' if cfg['enabled'] else 'PAUSED (enabled=False)'}.")
@@ -2795,6 +2877,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated categories or 'all' (caches,logs,browsers,im,dev,ai,system,snapshots,orphans,large)",
     )
     p_sc.add_argument("--min-mb", type=int, default=20, help="Minimum item size in MB (default: 20)")
+    p_sc.add_argument("--dry-run", action="store_true", help="Read-only scan without acquiring cleaner lock")
     p_sc.add_argument("--json", action="store_true", help="Output JSON")
     p_sc.set_defaults(func=cmd_scan)
 

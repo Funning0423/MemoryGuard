@@ -66,9 +66,57 @@ final class HistoryViewModel: ObservableObject {
             proc.waitUntilExit()
             DispatchQueue.main.async {
                 self?.isRunningClean = false
-                self?.records = AuditStore.loadAll()
-                self?.disk = .current()
-                self?.selectedId = self?.records.first?.id
+                self?.reload()
+            }
+        }
+    }
+
+    func triggerAutoGuardCheckIfNeeded() {
+        guard !isRunningClean else { return }
+        let curDisk = DiskOverview.current()
+        let curCfg = GuardSummaryConfig.load()
+        disk = curDisk
+        guardCfg = curCfg
+        guard curCfg.shouldTriggerImmediately(availableBytes: curDisk.availableBytes) else { return }
+
+        isRunningClean = true
+        let script = CleanerScriptLocator.scriptPath
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            proc.arguments = [script, "guard", "check"]
+            var env = ProcessInfo.processInfo.environment
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            env["PATH"] = "\(home)/.local/bin:\(home)/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            proc.environment = env
+            proc.standardOutput = Pipe()
+            proc.standardError = Pipe()
+            try? proc.run()
+            proc.waitUntilExit()
+            DispatchQueue.main.async {
+                self?.isRunningClean = false
+                self?.reload()
+            }
+        }
+    }
+
+    func resetGuardCooldownAndCheckNow() {
+        guard !isRunningClean else { return }
+        isRunningClean = true
+        let script = CleanerScriptLocator.scriptPath
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            for subcmd in ["reset", "check"] {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+                proc.arguments = [script, "guard", subcmd]
+                proc.standardOutput = Pipe()
+                proc.standardError = Pipe()
+                try? proc.run()
+                proc.waitUntilExit()
+            }
+            DispatchQueue.main.async {
+                self?.isRunningClean = false
+                self?.reload()
             }
         }
     }
@@ -114,6 +162,11 @@ struct StorageHistoryView: View {
                             Button(vm.guardCfg.enabled ? "暂停自动守护" : "恢复自动守护") {
                                 vm.updateAutoGuard(enabled: !vm.guardCfg.enabled, thresholdGB: vm.guardCfg.thresholdGB)
                             }
+                            if vm.guardCfg.isCircuitOpen || vm.guardCfg.cooldownRemainingMin > 0 {
+                                Button("解除冷却休眠并立即检测") {
+                                    vm.resetGuardCooldownAndCheckNow()
+                                }
+                            }
                             Divider()
                             ForEach([5.0, 6.0, 8.0, 10.0, 12.0], id: \.self) { gb in
                                 Button(String(format: "触发水位：< %.0f GB%@", gb, abs(vm.guardCfg.thresholdGB - gb) < 0.2 ? " ✓" : "")) {
@@ -123,9 +176,13 @@ struct StorageHistoryView: View {
                         } label: {
                             HStack(spacing: 5) {
                                 Circle()
-                                    .fill(vm.guardCfg.enabled ? Color.green : Color.secondary)
+                                    .fill(!vm.guardCfg.enabled ? Color.secondary : (vm.guardCfg.isCircuitOpen ? Color.orange : Color.green))
                                     .frame(width: 6.5, height: 6.5)
-                                Text(vm.guardCfg.enabled ? String(format: "自动守护 < %.1f GB", vm.guardCfg.thresholdGB) : "自动守护已暂停")
+                                Text(!vm.guardCfg.enabled
+                                     ? "自动守护已暂停"
+                                     : (vm.guardCfg.isCircuitOpen
+                                        ? "无可清缓存 · 休眠 \(vm.guardCfg.circuitRemainingMin)m"
+                                        : String(format: "自动守护 < %.1f GB", vm.guardCfg.thresholdGB)))
                                     .font(.system(size: 11, weight: .medium))
                             }
                         }

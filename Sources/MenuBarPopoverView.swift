@@ -128,7 +128,7 @@ struct MenuBarPopoverView: View {
                     tabChip(title: "高占用进程", active: !ui.showNetworkTab) {
                         ui.showNetworkTab = false
                     }
-                    tabChip(title: "实时网速 · Nspm26", active: ui.showNetworkTab) {
+                    tabChip(title: "实时网速", active: ui.showNetworkTab) {
                         ui.showNetworkTab = true
                         netEngine.beginDetailSampling()
                     }
@@ -209,6 +209,7 @@ struct MenuBarPopoverView: View {
         .padding(18)
         .onAppear {
             historyVM.reload()
+            historyVM.triggerAutoGuardCheckIfNeeded()
             monitor.startMonitoring()
             if initialNetworkTab && !ui.showNetworkTab {
                 ui.showNetworkTab = true
@@ -246,16 +247,27 @@ struct MenuBarPopoverView: View {
                 .monospacedDigit()
                 .foregroundStyle(.primary)
 
-            Text("可用空间")
+            Text(storageStatusSubtitle)
                 .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(historyVM.disk.availableBytes < historyVM.guardCfg.thresholdBytes ? Color.orange : Color.secondary.opacity(0.65))
+                .lineLimit(1)
 
-            progressBar(ratio: historyVM.disk.usedRatio, warn: historyVM.disk.availableBytes < 6_442_450_944)
+            progressBar(ratio: historyVM.disk.usedRatio, warn: historyVM.disk.availableBytes < historyVM.guardCfg.thresholdBytes)
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.65)))
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
+    }
+
+    private var storageStatusSubtitle: String {
+        if historyVM.isRunningClean { return "正在自动清理释放空间…" }
+        if historyVM.disk.availableBytes < historyVM.guardCfg.thresholdBytes {
+            if !historyVM.guardCfg.enabled { return "可用空间（自动守护已暂停）" }
+            if historyVM.guardCfg.isCircuitOpen { return "无可清缓存 · 休眠 \(historyVM.guardCfg.circuitRemainingMin) 分钟" }
+            if historyVM.guardCfg.cooldownRemainingMin > 0 { return "已清理 · 冷却 \(historyVM.guardCfg.cooldownRemainingMin) 分钟" }
+        }
+        return "可用空间"
     }
 
     private var memoryPod: some View {
@@ -458,6 +470,7 @@ extension MenuBarPopoverView {
                 .background(Capsule().fill(active ? Color.primary.opacity(0.11) : Color.clear))
         }
         .buttonStyle(.plain)
+        .fixedSize()
     }
 
     var networkSpeedListView: some View {

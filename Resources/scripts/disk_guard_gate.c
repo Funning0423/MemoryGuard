@@ -2,9 +2,10 @@
  * disk_guard_gate.c — Zero-resident macOS APFS watermark gatekeeper.
  *
  * Invoked periodically by launchd (0 B resident RAM between runs).
- * Performs a single statfs("/") syscall (~1 ms, 0 disk writes, 0 directory scans).
+ * Performs a single statvfs("/") syscall (~0.3-1 ms, 0 disk writes, 0 directory scans).
  * Python cleaner is ONLY exec'd when available bytes fall below threshold_bytes
- * and no cooldown / circuit-breaker / pause mute is active.
+ * and no cooldown / circuit-breaker / pause mute is active (unless available
+ * space drops further below emergency_retrigger_bytes).
  *
  * Usage:
  *   disk_guard_gate <threshold_bytes> <recover_bytes> <mute_file> <python_bin> <cleaner_py>
@@ -18,15 +19,21 @@
 
 #define PAUSE_SENTINEL 9999999999LL
 
-static long long read_mute_epoch(const char *path) {
+static void read_mute_file(const char *path, long long *out_until, uint64_t *out_retrigger_bytes) {
+    *out_until = 0;
+    *out_retrigger_bytes = 0;
     int fd = open(path, O_RDONLY);
-    if (fd < 0) return 0;
-    char buf[32];
+    if (fd < 0) return;
+    char buf[64];
     ssize_t n = read(fd, buf, sizeof(buf) - 1);
     close(fd);
-    if (n <= 0) return 0;
+    if (n <= 0) return;
     buf[n] = '\0';
-    return strtoll(buf, NULL, 10);
+    char *endp = NULL;
+    *out_until = strtoll(buf, &endp, 10);
+    if (endp && *endp != '\0') {
+        *out_retrigger_bytes = strtoull(endp, NULL, 10);
+    }
 }
 
 int main(int argc, char *argv[]) {
@@ -42,7 +49,9 @@ int main(int argc, char *argv[]) {
     if (statvfs("/", &st) != 0) return 1;
 
     uint64_t avail_bytes = (uint64_t)st.f_bavail * (uint64_t)st.f_frsize;
-    long long mute_until = read_mute_epoch(mute_file);
+    long long mute_until = 0;
+    uint64_t retrigger_bytes = 0;
+    read_mute_file(mute_file, &mute_until, &retrigger_bytes);
 
     /* Healthy fast-path: 0 Python startup, 0 directory scans, 0 disk writes */
     if (avail_bytes >= threshold_bytes) {
@@ -52,9 +61,18 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
-    /* Below threshold: respect pause / cooldown / 4h circuit-breaker without starting Python */
-    if (mute_until >= PAUSE_SENTINEL || (mute_until > 0 && (long long)time(NULL) < mute_until)) {
+    /* Explicitly paused by user */
+    if (mute_until >= PAUSE_SENTINEL) {
         return 0;
+    }
+
+    /* Cooldown / circuit-breaker active, UNLESS space dropped further below emergency floor */
+    if (mute_until > 0 && (long long)time(NULL) < mute_until) {
+        if (retrigger_bytes > 0 && avail_bytes <= retrigger_bytes) {
+            unlink(mute_file);
+        } else {
+            return 0;
+        }
     }
 
     /* Passive handoff: replace process image with Python cleaner */

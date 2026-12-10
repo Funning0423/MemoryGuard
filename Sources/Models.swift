@@ -36,18 +36,68 @@ struct GuardSummaryConfig {
     let enabled: Bool
     let thresholdGB: Double
     let intervalSec: Int
+    let isCircuitOpen: Bool
+    let circuitRemainingMin: Int
+    let cooldownRemainingMin: Int
+    let retriggerBelowBytes: Int64
+
+    var thresholdBytes: Int64 { Int64(thresholdGB * 1_073_741_824.0) }
+
+    func shouldTriggerImmediately(availableBytes: Int64) -> Bool {
+        guard enabled, availableBytes < thresholdBytes else { return false }
+        if retriggerBelowBytes > 0 && availableBytes <= retriggerBelowBytes {
+            return true
+        }
+        return !isCircuitOpen && cooldownRemainingMin == 0
+    }
 
     static func load() -> GuardSummaryConfig {
-        let url = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/macos-cleaner-skill/guard_config.json")
-        guard let data = try? Data(contentsOf: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return GuardSummaryConfig(enabled: true, thresholdGB: 6.0, intervalSec: 180)
+        let baseDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/macos-cleaner-skill")
+        let cfgURL = baseDir.appendingPathComponent("guard_config.json")
+        var en = true
+        var th = 6.0
+        var iv = 180
+        if let data = try? Data(contentsOf: cfgURL),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            en = (obj["enabled"] as? Bool) ?? true
+            th = (obj["threshold_gb"] as? NSNumber)?.doubleValue ?? 6.0
+            iv = (obj["interval_sec"] as? NSNumber)?.intValue ?? 180
         }
-        let en = (obj["enabled"] as? Bool) ?? true
-        let th = (obj["threshold_gb"] as? NSNumber)?.doubleValue ?? 6.0
-        let iv = (obj["interval_sec"] as? NSNumber)?.intValue ?? 180
-        return GuardSummaryConfig(enabled: en, thresholdGB: th, intervalSec: iv)
+
+        let muteURL = baseDir.appendingPathComponent("guard_mute_until")
+        let stateURL = baseDir.appendingPathComponent("guard_state.json")
+        let nowEp = Int(Date().timeIntervalSince1970)
+        var cbOpen = false
+        var cbMin = 0
+        var cdMin = 0
+        var retrigger: Int64 = 0
+
+        if let muteRaw = try? String(contentsOf: muteURL, encoding: .utf8) {
+            let parts = muteRaw.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" })
+            if parts.count >= 2, let rt = Int64(parts[1]) {
+                retrigger = rt
+            }
+            if let stateData = try? Data(contentsOf: stateURL),
+               let st = try? JSONSerialization.jsonObject(with: stateData) as? [String: Any] {
+                if (st["circuit_open"] as? Bool) == true,
+                   let cbUntil = (st["circuit_until_epoch"] as? NSNumber)?.intValue,
+                   cbUntil > nowEp {
+                    cbOpen = true
+                    cbMin = max(1, (cbUntil - nowEp + 59) / 60)
+                }
+                if let cdUntil = (st["cooldown_until_epoch"] as? NSNumber)?.intValue,
+                   cdUntil > nowEp {
+                    cdMin = max(1, (cdUntil - nowEp + 59) / 60)
+                }
+            }
+        }
+
+        return GuardSummaryConfig(
+            enabled: en, thresholdGB: th, intervalSec: iv,
+            isCircuitOpen: cbOpen, circuitRemainingMin: cbMin,
+            cooldownRemainingMin: cdMin, retriggerBelowBytes: retrigger
+        )
     }
 }
 

@@ -151,10 +151,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let args = CommandLine.arguments
         if args.contains("--banner") {
-            isBannerOnlyProcess = true
             let title = argValue("--title", in: args) ?? "储存空间已自动优化"
             let subtitle = argValue("--subtitle", in: args) ?? "系统缓存已自动释放，点击查看清理记录"
             let isAlert = args.contains("--alert")
+            let myPid = ProcessInfo.processInfo.processIdentifier
+            let otherRunning = NSRunningApplication.runningApplications(withBundleIdentifier: "com.funning0423.memory-guard")
+                .contains { $0.processIdentifier != myPid && !$0.isTerminated }
+            if otherRunning {
+                DistributedNotificationCenter.default().postNotificationName(
+                    NSNotification.Name("com.funning0423.memory-guard.remoteBanner"),
+                    object: nil,
+                    userInfo: ["title": title, "subtitle": subtitle, "alert": isAlert ? "1" : "0"],
+                    deliverImmediately: true
+                )
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    NSApp.terminate(nil)
+                }
+                return
+            }
+
+            isBannerOnlyProcess = true
             NSApp.setActivationPolicy(.accessory)
             bannerController.show(
                 title: title,
@@ -170,6 +186,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             )
         } else {
+            DistributedNotificationCenter.default().addObserver(
+                self,
+                selector: #selector(handleRemoteBannerNotification(_:)),
+                name: NSNotification.Name("com.funning0423.memory-guard.remoteBanner"),
+                object: nil
+            )
             syncMenuBarItem()
             GitHubAutoUpdater.shared.checkIfDue()
             if args.contains("--launched-at-login") {
@@ -264,8 +286,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    @objc private func handleRemoteBannerNotification(_ note: Notification) {
+        let info = note.userInfo
+        let title = (info?["title"] as? String) ?? "内存守护 · 存储已自动优化"
+        let subtitle = (info?["subtitle"] as? String) ?? "系统缓存已自动释放，点击查看清理记录"
+        let isAlert = ((info?["alert"] as? String) == "1")
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.sharedHistoryVM.reload()
+            self.bannerController.show(
+                title: title,
+                subtitle: subtitle,
+                isAlert: isAlert,
+                onOpenHistory: { [weak self] in
+                    self?.showMainWindow(initialTab: .history)
+                },
+                onDismissOnly: {}
+            )
+        }
+    }
+
     private func refreshStatusBarAppearance(sampleMemory: Bool) {
         ringTickCounter += 1
+        if sampleMemory || ringTickCounter % 6 == 1 {
+            sharedHistoryVM.triggerAutoGuardCheckIfNeeded()
+        }
         if let btn = statusItem?.button, (sampleMemory || ringTickCounter % 6 == 1) {
             let mem = SystemMonitorEngine.readMemory()
             cachedRingRatio = mem.totalBytes > 0 ? (1.0 - Double(mem.availableBytes) / Double(mem.totalBytes)) : 0.55

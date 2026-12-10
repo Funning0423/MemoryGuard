@@ -367,16 +367,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func togglePopover(_ sender: AnyObject?) {
         guard let btn = statusItem?.button else { return }
         refreshStatusBarAppearance(sampleMemory: true)
-        menuPanelController.toggle(relativeTo: btn, initialNetworkTab: false, historyVM: sharedHistoryVM) { [weak self] in
-            self?.showMainWindow(initialTab: .dashboard)
+        menuPanelController.toggle(relativeTo: btn, initialNetworkTab: false, historyVM: sharedHistoryVM) { [weak self] tab in
+            self?.showMainWindow(initialTab: tab)
         }
     }
 
     @objc private func toggleSpeedPopover(_ sender: AnyObject?) {
         guard let btn = speedStatusItem?.button else { return }
         refreshStatusBarAppearance(sampleMemory: false)
-        menuPanelController.toggle(relativeTo: btn, initialNetworkTab: true, historyVM: sharedHistoryVM) { [weak self] in
-            self?.showMainWindow(initialTab: .dashboard)
+        menuPanelController.toggle(relativeTo: btn, initialNetworkTab: true, historyVM: sharedHistoryVM) { [weak self] tab in
+            self?.showMainWindow(initialTab: tab)
         }
     }
 

@@ -371,17 +371,15 @@ struct SettingsView: View {
     private var appearanceSection: some View {
         settingGroup("外观") {
             settingRow("应用图标") {
-                HStack(spacing: 10) {
-                    miniIcon(iconTheme.lightPreviewImage, active: !iconTheme.resolvedIsDark)
-                    miniIcon(iconTheme.darkPreviewImage, active: iconTheme.resolvedIsDark)
-                    Picker("", selection: $iconTheme.themeMode) {
-                        Text("跟随系统").tag("auto")
-                        Text("亮色").tag("light")
-                        Text("暗色").tag("dark")
+                HStack(spacing: 12) {
+                    HStack(spacing: 8) {
+                        miniIcon(iconTheme.lightPreviewImage, active: !iconTheme.resolvedIsDark)
+                        miniIcon(iconTheme.darkPreviewImage, active: iconTheme.resolvedIsDark)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .frame(width: 186)
+                    segmentedPills(
+                        options: [("跟随系统", "auto"), ("亮色", "light"), ("暗色", "dark")],
+                        selection: $iconTheme.themeMode
+                    )
                 }
             }
         }
@@ -411,12 +409,14 @@ struct SettingsView: View {
             Divider()
             settingRow("网速显示项") {
                 HStack(spacing: 14) {
-                    Toggle("下载 ↓", isOn: $netEngine.showDownloadInMenu)
-                    Toggle("上传 ↑", isOn: $netEngine.showUploadInMenu)
+                    Toggle("下载 ↓", isOn: $netEngine.showDownloadInMenu).fixedSize()
+                    Toggle("上传 ↑", isOn: $netEngine.showUploadInMenu).fixedSize()
                     Toggle("双行", isOn: $netEngine.dualLineMenuSpeed)
+                        .fixedSize()
                         .disabled(!(netEngine.showDownloadInMenu && netEngine.showUploadInMenu))
                     Button("清零流量") { netEngine.resetTrafficCounters() }
                         .controlSize(.small)
+                        .fixedSize()
                 }
                 .font(.system(size: 12))
                 .disabled(!netEngine.showMenuBarSpeed)
@@ -430,7 +430,7 @@ struct SettingsView: View {
                         .font(.system(size: 12, weight: .medium, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
-                        .frame(width: 46, alignment: .trailing)
+                        .frame(width: 48, alignment: .trailing)
                 }
                 .disabled(!netEngine.showMenuBarSpeed)
             }
@@ -439,7 +439,7 @@ struct SettingsView: View {
 
     private var autoGuardSection: some View {
         settingGroup("自动清理") {
-            settingRow("低空间自动清理") {
+            settingRow("低空间自动清理", note: "被动触发机制：平时完全休眠，不占任何运行内存（0 MB 常驻）") {
                 Toggle("", isOn: $prefsVM.guardEnabled)
                     .labelsHidden()
                     .toggleStyle(.switch)
@@ -455,31 +455,37 @@ struct SettingsView: View {
             }
             Divider()
             settingRow("触发阈值") {
+                HStack(spacing: 12) {
+                    Slider(value: $prefsVM.thresholdGB, in: 2.0...32.0, step: 0.5)
+                        .frame(width: 170)
+                        .disabled(!prefsVM.guardEnabled)
+                    Text(String(format: "< %.1f GB", prefsVM.thresholdGB))
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .frame(width: 64, alignment: .trailing)
+                }
+            }
+            Divider()
+            settingRow("低水位检测间隔") {
                 HStack(spacing: 10) {
                     if let note = prefsVM.saveBannerText {
-                        Text(note).font(.system(size: 11.5)).foregroundStyle(Color.green)
+                        Text(note)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color.green)
+                            .fixedSize()
                     }
-                    Text(String(format: "< %.1f GB", prefsVM.thresholdGB))
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                        .frame(width: 58, alignment: .trailing)
-                    Slider(value: $prefsVM.thresholdGB, in: 2.0...32.0, step: 0.5)
-                        .frame(width: 140)
-                        .disabled(!prefsVM.guardEnabled)
-                    Picker("", selection: $prefsVM.intervalSec) {
-                        Text("1 分钟").tag(60)
-                        Text("3 分钟").tag(180)
-                        Text("5 分钟").tag(300)
-                        Text("10 分钟").tag(600)
-                    }
-                    .labelsHidden()
-                    .frame(width: 84)
+                    segmentedPills(
+                        options: [("1 分钟", 60), ("3 分钟", 180), ("5 分钟", 300), ("10 分钟", 600)],
+                        selection: $prefsVM.intervalSec
+                    )
                     .disabled(!prefsVM.guardEnabled)
-                    Button(prefsVM.isApplying ? "保存中" : "保存") {
+
+                    Button(prefsVM.isApplying ? "保存中…" : "保存设置") {
                         prefsVM.applyGuardSettings(historyVM: historyVM)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .fixedSize()
                     .disabled(prefsVM.isApplying)
                 }
             }
@@ -516,11 +522,13 @@ extension SettingsView {
                         Button("下载") { NSWorkspace.shared.open(relURL) }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                            .fixedSize()
                     }
                     Button(updater.isChecking ? "检查中…" : "检查更新") {
                         updater.checkForUpdates(silent: false)
                     }
                     .controlSize(.small)
+                    .fixedSize()
                     .disabled(updater.isChecking)
                     Button("GitHub") {
                         if let u = URL(string: "https://github.com/\(updater.repoSlug)") {
@@ -528,6 +536,7 @@ extension SettingsView {
                         }
                     }
                     .controlSize(.small)
+                    .fixedSize()
                     Toggle("", isOn: $updater.autoCheckEnabled)
                         .labelsHidden()
                         .toggleStyle(.switch)
@@ -538,6 +547,7 @@ extension SettingsView {
             settingRow("免清理白名单") {
                 Button("添加目录…") { prefsVM.addWhitelistFolder() }
                     .controlSize(.small)
+                    .fixedSize()
             }
             if !prefsVM.whitelistPaths.isEmpty {
                 VStack(spacing: 4) {
@@ -613,11 +623,45 @@ extension SettingsView {
         }
     }
 
-    func settingRow<Content: View>(_ label: String, @ViewBuilder trailing: () -> Content) -> some View {
+    func segmentedPills<T: Equatable>(options: [(String, T)], selection: Binding<T>) -> some View {
+        HStack(spacing: 2) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, pair in
+                let isSel = (selection.wrappedValue == pair.1)
+                Button(action: { selection.wrappedValue = pair.1 }) {
+                    Text(pair.0)
+                        .font(.system(size: 11.5, weight: isSel ? .semibold : .regular))
+                        .foregroundStyle(isSel ? .primary : .secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isSel ? Color(nsColor: .controlBackgroundColor) : Color.clear)
+                                .shadow(color: isSel ? Color.black.opacity(0.08) : .clear, radius: 1.5, x: 0, y: 0.5)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2.5)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.primary.opacity(0.06))
+        )
+        .fixedSize()
+    }
+
+    func settingRow<Content: View>(_ label: String, note: String? = nil, @ViewBuilder trailing: () -> Content) -> some View {
         HStack(spacing: 12) {
-            Text(label)
-                .font(.system(size: 13))
-                .foregroundStyle(.primary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(label)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.primary)
+                if let note = note {
+                    Text(note)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
             Spacer(minLength: 12)
             trailing()
         }

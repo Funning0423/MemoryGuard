@@ -6,6 +6,7 @@ enum MainNavTab: String, CaseIterable, Identifiable {
     case smartClean
     case uninstaller
     case spaceLens
+    case storageSurge
     case performance
     case history
     case settings
@@ -18,6 +19,7 @@ enum MainNavTab: String, CaseIterable, Identifiable {
         case .smartClean: return "智能清理 · Clean"
         case .uninstaller: return "应用卸载 · Apps"
         case .spaceLens: return "空间透镜 · Lens"
+        case .storageSurge: return "暴增追踪 · Surge"
         case .performance: return "性能启动 · Boost"
         case .history: return "守护日志 · Guard"
         case .settings: return "偏好设置 · Settings"
@@ -30,6 +32,7 @@ enum MainNavTab: String, CaseIterable, Identifiable {
         case .smartClean: return "sparkles"
         case .uninstaller: return "square.stack.3d.up.slash"
         case .spaceLens: return "chart.pie.fill"
+        case .storageSurge: return "waveform.path.ecg"
         case .performance: return "bolt.horizontal.fill"
         case .history: return "clock.arrow.circlepath"
         case .settings: return "gearshape.fill"
@@ -194,6 +197,8 @@ struct MainStorageSuiteView: View {
             AppUninstallerView(historyVM: historyVM)
         case .spaceLens:
             SpaceLensView()
+        case .storageSurge:
+            StorageSurgeView(historyVM: historyVM)
         case .performance:
             PerformanceView()
         case .history:

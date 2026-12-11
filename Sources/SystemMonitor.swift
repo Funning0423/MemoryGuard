@@ -79,6 +79,20 @@ final class SystemMonitorEngine: ObservableObject {
     private var activeSubscribers: Int = 0
     private var prevCPUTicks: (used: UInt64, total: UInt64)? = nil
     private var prevNetSample: (ts: TimeInterval, rx: UInt64, tx: UInt64)? = nil
+    @Published private(set) var baselineFootprintById: [String: Int64] = [:]
+    @Published private(set) var baselineRecordedAt: Date = Date()
+
+    func ramDeltaBytes(for app: RunningAppMemoryItem) -> Int64 {
+        guard let base = baselineFootprintById[app.id] else { return 0 }
+        return app.footprintBytes - base
+    }
+
+    func resetRamBaseline() {
+        var map: [String: Int64] = [:]
+        for app in topApps { map[app.id] = app.footprintBytes }
+        baselineFootprintById = map
+        baselineRecordedAt = Date()
+    }
 
     func startMonitoring() {
         activeSubscribers += 1
@@ -105,6 +119,11 @@ final class SystemMonitorEngine: ObservableObject {
             let hw = self.readHardware()
             let apps = Self.readTopMemoryApps(limit: 25)
             DispatchQueue.main.async {
+                var baseMap = self.baselineFootprintById
+                for a in apps where baseMap[a.id] == nil {
+                    baseMap[a.id] = a.footprintBytes
+                }
+                self.baselineFootprintById = baseMap
                 self.memory = mem
                 self.hardware = hw
                 self.topApps = apps

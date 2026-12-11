@@ -905,9 +905,9 @@ extension MenuBarPopoverView {
                 Divider()
 
                 HStack(spacing: 6) {
-                    quickJumpPill(icon: "sparkles", title: "智能深度清理") { onOpenMainApp(.smartClean) }
+                    quickJumpPill(icon: "sparkles", title: "深度清理") { onOpenMainApp(.smartClean) }
+                    quickJumpPill(icon: "waveform.path.ecg", title: "暴增追踪") { onOpenMainApp(.storageSurge) }
                     quickJumpPill(icon: "chart.pie.fill", title: "空间透镜") { onOpenMainApp(.spaceLens) }
-                    quickJumpPill(icon: "clock.arrow.circlepath", title: "守护日志") { onOpenMainApp(.history) }
                 }
             }
             .padding(9)

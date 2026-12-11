@@ -369,6 +369,7 @@ final class SmartCleanViewModel: ObservableObject {
                 }
                 onDone()
                 self.runScan(silentBackground: true)
+                StorageSurgeViewModel.shared.runSurgeScan(silentOnlySaveBaseline: true)
             }
         }
     }

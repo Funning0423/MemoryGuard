@@ -130,13 +130,32 @@ final class UninstallerViewModel: ObservableObject {
     @Published var searchText: String = ""
     @Published var selectedAppId: String? = nil
     @Published var checkedRemnantPaths: Set<String> = []
+    @Published var expandedDirPaths: Set<String> = []
+    @Published var childrenCache: [String: [DrillSubNode]] = [:]
+    @Published var loadingDirPaths: Set<String> = []
+    @Published var checkedSubPaths: Set<String> = []
+    @Published var checkedSubSizes: [String: Int64] = [:]
+    @Published var isAutoSlimScanning: Bool = false
     @Published var isScanning: Bool = false
     @Published var needsFullDiskAccess: Bool = false
     @Published var statusBanner: String? = nil
     @Published var confirmUninstallApp: InstalledAppBundle? = nil
 
-    var totalAllAppsBytes: Int64 { apps.reduce(0) { $0 + $1.totalFootprintBytes } }
-    var totalAllRemnantsBytes: Int64 { apps.reduce(0) { $0 + $1.associatedTotalBytes } }
+    var totalAllRemnantsBytes: Int64 {
+        var seen: Set<String> = []
+        var sum: Int64 = 0
+        for app in apps {
+            for p in app.associatedPaths where seen.insert(p.id).inserted {
+                sum += p.sizeBytes
+            }
+        }
+        return sum
+    }
+
+    var totalAllAppsBytes: Int64 {
+        let bundlesSum = apps.reduce(Int64(0)) { $0 + $1.appSizeBytes }
+        return bundlesSum + totalAllRemnantsBytes
+    }
 
     var filteredApps: [InstalledAppBundle] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -152,6 +171,119 @@ final class UninstallerViewModel: ObservableObject {
     func selectApp(_ app: InstalledAppBundle) {
         selectedAppId = app.id
         checkedRemnantPaths = Set(app.associatedPaths.filter { $0.defaultChecked }.map { $0.id })
+        checkedSubPaths = []
+        checkedSubSizes = [:]
+        expandedDirPaths = []
+        statusBanner = nil
+    }
+
+    func selectedCleanTotalBytes(for app: InstalledAppBundle) -> Int64 {
+        let topChecked = app.associatedPaths.filter { checkedRemnantPaths.contains($0.id) }
+        var sum = topChecked.reduce(Int64(0)) { $0 + $1.sizeBytes }
+        for sp in checkedSubPaths {
+            let coveredByTop = topChecked.contains { sp.hasPrefix($0.id + "/") || sp == $0.id }
+            let coveredByAncestorSub = checkedSubPaths.contains { $0 != sp && sp.hasPrefix($0 + "/") }
+            if !coveredByTop && !coveredByAncestorSub {
+                sum += (checkedSubSizes[sp] ?? 0)
+            }
+        }
+        return sum
+    }
+
+    func isDirectoryURL(_ url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    func toggleExpandDirectory(_ url: URL) {
+        let path = url.path
+        if expandedDirPaths.contains(path) {
+            expandedDirPaths.remove(path)
+            return
+        }
+        expandedDirPaths.insert(path)
+        guard childrenCache[path] == nil && !loadingDirPaths.contains(path) else { return }
+        loadingDirPaths.insert(path)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let nodes = AppDirSlimScanner.scanChildren(of: url)
+            DispatchQueue.main.async {
+                self?.childrenCache[path] = nodes
+                self?.loadingDirPaths.remove(path)
+            }
+        }
+    }
+
+    func setSubNodeChecked(_ node: DrillSubNode, checked: Bool) {
+        if checked {
+            checkedSubPaths.insert(node.id)
+            checkedSubSizes[node.id] = node.sizeBytes
+            // Uncheck any ancestor full directory so only the chosen sub-item is cleaned
+            for rem in Array(checkedRemnantPaths) where node.id.hasPrefix(rem + "/") {
+                checkedRemnantPaths.remove(rem)
+            }
+            for anc in Array(checkedSubPaths) where anc != node.id && node.id.hasPrefix(anc + "/") {
+                checkedSubPaths.remove(anc)
+            }
+        } else {
+            checkedSubPaths.remove(node.id)
+        }
+    }
+
+    func autoDiscoverSafeSlimItems(for app: InstalledAppBundle) {
+        guard !isAutoSlimScanning else { return }
+        isAutoSlimScanning = true
+        statusBanner = nil
+        let targets = app.associatedPaths.filter { $0.sizeBytes >= 5_242_880 && isDirectoryURL($0.url) }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var newCache: [String: [DrillSubNode]] = [:]
+            var toExpand: Set<String> = []
+            var autoSubChecked: Set<String> = []
+            var autoSubSizes: [String: Int64] = [:]
+
+            func drill(_ dirURL: URL, depth: Int, ancestors: [String]) {
+                let p = dirURL.path
+                let children = AppDirSlimScanner.scanChildren(of: dirURL, minBytes: 524_288)
+                newCache[p] = children
+                for child in children {
+                    if child.safety.autoSlimEligible {
+                        autoSubChecked.insert(child.id)
+                        autoSubSizes[child.id] = child.sizeBytes
+                        for a in ancestors + [p] { toExpand.insert(a) }
+                    } else if child.isDirectory && depth < 3 && child.sizeBytes >= 10_485_760 && child.name != ".git" && child.name != "node_modules" {
+                        drill(child.url, depth: depth + 1, ancestors: ancestors + [p])
+                    }
+                }
+            }
+
+            for rem in targets {
+                drill(rem.url, depth: 1, ancestors: [])
+            }
+
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                for (k, v) in newCache { self.childrenCache[k] = v }
+                self.expandedDirPaths.formUnion(toExpand)
+                // Switch from whole-folder selection to granular safe sub-item selection!
+                self.checkedRemnantPaths = Set(
+                    app.associatedPaths
+                        .filter { $0.kind.contains("缓存") || $0.kind.contains("日志") || $0.kind.contains("窗口恢复") }
+                        .filter { rem in !autoSubChecked.contains(where: { $0.hasPrefix(rem.id + "/") }) }
+                        .map { $0.id }
+                )
+                self.checkedSubPaths = autoSubChecked
+                self.checkedSubSizes.merge(autoSubSizes) { _, new in new }
+                self.isAutoSlimScanning = false
+
+                let totalSlim = self.selectedCleanTotalBytes(for: app)
+                let totalCount = self.checkedRemnantPaths.count + self.checkedSubPaths.count
+                if totalCount > 0 {
+                    self.statusBanner = "已自动展开并勾选 \(totalCount) 处可安全瘦身缓存/构建产物（预计释放 \(ByteFmt.string(totalSlim))，源码与核心数据均受保护）"
+                } else {
+                    self.statusBanner = "未发现明显冗余缓存或构建产物，你可以点击各目录左侧箭头手动逐级展开检查"
+                }
+            }
+        }
     }
 
     func scanInstalledApps() {
@@ -372,7 +504,7 @@ extension UninstallerViewModel {
 
     func performRemoval(app: InstalledAppBundle, includeAppBundle: Bool, onComplete: @escaping () -> Void) {
         let selectedAssoc = app.associatedPaths.filter { checkedRemnantPaths.contains($0.id) }
-        if !app.bundleId.isEmpty && app.bundleId.lowercased() != "com.github.electron" {
+        if includeAppBundle && !app.bundleId.isEmpty && app.bundleId.lowercased() != "com.github.electron" {
             for r in NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleId) {
                 _ = r.terminate()
             }
@@ -395,6 +527,20 @@ extension UninstallerViewModel {
                 movedBytes += item.sizeBytes
             }
         }
+
+        // Also move granularly checked sub-items (skipping any sub-item already inside a trashed ancestor)
+        let sortedSubs = Array(checkedSubPaths).sorted()
+        var trashedSubRoots: [String] = selectedAssoc.map { $0.id }
+        for sp in sortedSubs {
+            if trashedSubRoots.contains(where: { sp == $0 || sp.hasPrefix($0 + "/") }) { continue }
+            let u = URL(fileURLWithPath: sp)
+            if (try? fm.trashItem(at: u, resultingItemURL: nil)) != nil {
+                movedCount += 1
+                movedBytes += (checkedSubSizes[sp] ?? 0)
+                trashedSubRoots.append(sp)
+            }
+        }
+
         if includeAppBundle {
             if (try? fm.trashItem(at: app.appURL, resultingItemURL: nil)) != nil {
                 movedCount += 1
@@ -402,9 +548,11 @@ extension UninstallerViewModel {
             }
         }
 
+        childrenCache.removeAll()
+        checkedSubPaths.removeAll()
         statusBanner = includeAppBundle
             ? "已将「\(app.name)」及 \(max(0, movedCount - 1)) 项关联数据移至废纸篓（共 \(ByteFmt.string(movedBytes))）"
-            : "已将「\(app.name)」勾选的 \(movedCount) 项关联数据移至废纸篓（\(ByteFmt.string(movedBytes))）"
+            : "已安全清理「\(app.name)」勾选的 \(movedCount) 项冗余/关联子项至废纸篓（释放 \(ByteFmt.string(movedBytes))）"
         onComplete()
         scanInstalledApps()
     }
@@ -530,20 +678,30 @@ struct AppUninstallerView: View {
                             Image(nsImage: app.icon).resizable().frame(width: 52, height: 52)
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack(spacing: 8) {
-                                    Text(app.name).font(.system(size: 18, weight: .semibold))
-                                    Text("v\(app.version)").font(.system(size: 11)).foregroundStyle(.secondary)
-                                        .padding(.horizontal, 6).padding(.vertical, 1.5)
+                                    Text(app.name)
+                                        .font(.system(size: 18, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text("v\(app.version)")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: 165)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
                                         .background(Capsule().fill(Color.primary.opacity(0.06)))
                                 }
                                 Text(app.bundleId.isEmpty ? app.appURL.path : "\(app.bundleId) · \(app.appURL.path)")
                                     .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
-                            Button("仅清理勾选关联项") {
+                            let cleanBytes = vm.selectedCleanTotalBytes(for: app)
+                            let hasAnyChecked = !vm.checkedRemnantPaths.isEmpty || !vm.checkedSubPaths.isEmpty
+                            Button(cleanBytes > 0 ? "清理已勾选项 (\(ByteFmt.compact(cleanBytes)))" : "仅清理勾选项") {
                                 vm.performRemoval(app: app, includeAppBundle: false) { historyVM.reload() }
                             }
                             .fixedSize()
-                            .disabled(vm.checkedRemnantPaths.isEmpty)
+                            .disabled(!hasAnyChecked)
 
                             Button(role: .destructive, action: { vm.confirmUninstallApp = app }) {
                                 Text("彻底卸载（移至废纸篓）")
@@ -559,8 +717,25 @@ struct AppUninstallerView: View {
                             statPill(label: "合计真实总占用", val: ByteFmt.string(app.totalFootprintBytes))
                         }
 
-                        Text("全链路关联目录明细（含沙盒容器、共享组容器、厂商目录、底层缓存与本地工作区）")
-                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("全链路关联目录明细（点击任意大目录可逐级向下细分查看可清理缓存、构建产物与依赖）")
+                                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button(action: { vm.autoDiscoverSafeSlimItems(for: app) }) {
+                                HStack(spacing: 4) {
+                                    if vm.isAutoSlimScanning { ProgressView().controlSize(.mini) }
+                                    Image(systemName: "sparkles")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text(vm.isAutoSlimScanning ? "正在深挖子目录…" : "智能勾选可瘦身子项")
+                                        .font(.system(size: 11.5, weight: .medium))
+                                }
+                            }
+                            .controlSize(.small)
+                            .fixedSize()
+                            .disabled(vm.isAutoSlimScanning || app.associatedPaths.isEmpty)
+                        }
 
                         VStack(spacing: 0) {
                             HStack(spacing: 10) {
@@ -581,14 +756,33 @@ struct AppUninstallerView: View {
                             .padding(.horizontal, 12).padding(.vertical, 9)
 
                             ForEach(app.associatedPaths) { rem in
+                                let isDir = vm.isDirectoryURL(rem.url)
+                                let isExp = isDir && vm.expandedDirPaths.contains(rem.id)
+                                let subCheckedCount = vm.checkedSubPaths.filter { $0.hasPrefix(rem.id + "/") }.count
+
                                 Divider().padding(.leading, 36)
-                                HStack(spacing: 10) {
+                                HStack(spacing: 9) {
                                     Toggle("", isOn: Binding(
                                         get: { vm.checkedRemnantPaths.contains(rem.id) },
                                         set: { on in
-                                            if on { vm.checkedRemnantPaths.insert(rem.id) } else { vm.checkedRemnantPaths.remove(rem.id) }
+                                            if on {
+                                                vm.checkedRemnantPaths.insert(rem.id)
+                                            } else {
+                                                vm.checkedRemnantPaths.remove(rem.id)
+                                            }
                                         }
                                     )).labelsHidden()
+
+                                    if isDir {
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.secondary)
+                                            .rotationEffect(.degrees(isExp ? 90 : 0))
+                                            .frame(width: 11)
+                                    } else {
+                                        Spacer().frame(width: 11)
+                                    }
+
                                     VStack(alignment: .leading, spacing: 2) {
                                         HStack(spacing: 6) {
                                             Text(rem.kind).font(.system(size: 12, weight: .medium))
@@ -600,19 +794,42 @@ struct AppUninstallerView: View {
                                                     .padding(.vertical, 1)
                                                     .background(Capsule().fill(Color.orange.opacity(0.13)))
                                             }
+                                            if subCheckedCount > 0 {
+                                                Text("已选 \(subCheckedCount) 个子项")
+                                                    .font(.system(size: 9.5, weight: .semibold))
+                                                    .foregroundStyle(Color.accentColor)
+                                                    .padding(.horizontal, 5.5)
+                                                    .padding(.vertical, 1)
+                                                    .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                                            }
                                         }
                                         Text(rem.url.path).font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
                                     }
                                     Spacer()
-                                    Text(ByteFmt.string(rem.sizeBytes))
-                                        .font(.system(size: 12, weight: rem.sizeBytes >= 209_715_200 ? .semibold : .regular, design: .rounded))
-                                        .monospacedDigit()
-                                        .foregroundStyle(rem.sizeBytes >= 524_288_000 ? Color.orange : .secondary)
+                                    VStack(alignment: .trailing, spacing: 1) {
+                                        Text(ByteFmt.string(rem.sizeBytes))
+                                            .font(.system(size: 12, weight: rem.sizeBytes >= 209_715_200 ? .semibold : .regular, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundStyle(rem.sizeBytes >= 524_288_000 ? Color.orange : .secondary)
+                                        if isDir {
+                                            Text(isExp ? "收起细分" : "点击细分")
+                                                .font(.system(size: 9.5))
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
                                     Button(action: { NSWorkspace.shared.selectFile(rem.url.path, inFileViewerRootedAtPath: "") }) {
                                         Image(systemName: "folder").font(.system(size: 11))
                                     }.buttonStyle(.plain).foregroundStyle(.secondary)
                                 }
                                 .padding(.horizontal, 12).padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if isDir { vm.toggleExpandDirectory(rem.url) }
+                                }
+
+                                if isExp {
+                                    DrillSubTreeView(vm: vm, parentPath: rem.id, depth: 1)
+                                }
                             }
                         }
                         .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.primary.opacity(0.025)))

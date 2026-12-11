@@ -1349,7 +1349,14 @@ def scan_dev_tools(
         ("dev_codex_cli_cache", "L1", "Codex CLI 更新包缓存 (~/.cache/codex-official-cli)", HOME / ".cache" / "codex-official-cli", "path_contents", "Codex CLI 历史下载包缓存"),
         ("dev_codex_tmp", "L1", "Codex 临时运行文件 (~/.codex/.tmp)", HOME / ".codex" / ".tmp", "path_contents", "临时运行文件（保留会话记录与数据库）"),
         ("dev_codex_cache", "L1", "Codex 运行缓存 (~/.codex/cache)", HOME / ".codex" / "cache", "path_contents", "可重建缓存（保留会话记录与数据库）"),
+        ("dev_grok_updater", "L1", "Grok Bot 历史更新残留包 (sand-update-kept)", HOME / "Library" / "Application Support" / "Grok Bot" / "sand-update-kept", "path_contents", "已安装完成的历史更新压缩包"),
+        ("dev_agycli_log", "L1", "Antigravity CLI 运行日志 (~/.gemini/antigravity-cli/log)", HOME / ".gemini" / "antigravity-cli" / "log", "path_contents", "CLI 诊断日志，不影响对话记录"),
     ]
+    if Path("/Applications/Hermes.app").exists() and not any("electron-packager" in p or "electron-builder" in p for p in running_procs):
+        extra_dev_paths.extend([
+            ("dev_hermes_desk_build", "L1", "Hermes Desktop 打包临时中间目录 (apps/desktop/build)", HOME / ".hermes" / "hermes-agent" / "apps" / "desktop" / "build", "path_item", "Electron 打包中间产物，已安装至 /Applications 后可安全释放"),
+            ("dev_hermes_desk_rel", "L1", "Hermes Desktop 打包输出副本 (apps/desktop/release)", HOME / ".hermes" / "hermes-agent" / "apps" / "desktop" / "release", "path_item", "Electron 本地安装包输出副本，不影响运行中的 Hermes"),
+        ])
     for item_id, tier, title, path, action_type, note in extra_dev_paths:
         if not path.exists() or is_whitelisted(str(path), whitelist):
             continue
@@ -1369,6 +1376,34 @@ def scan_dev_tools(
                 dataless_skipped=dl,
             )
         )
+
+    # 5b. Codex orphaned marketplace plugin git-clone staging dirs (>15 min old)
+    codex_staging = HOME / ".codex" / "plugins" / ".marketplace-plugin-source-staging"
+    if codex_staging.is_dir() and not is_whitelisted(str(codex_staging), whitelist):
+        now_ts = time.time()
+        for idx_s, st_dir in enumerate(sorted(codex_staging.iterdir())):
+            if not st_dir.is_dir() or not st_dir.name.startswith("marketplace-plugin-source-"):
+                continue
+            try:
+                if now_ts - st_dir.stat().st_mtime < 900:
+                    continue
+            except OSError:
+                continue
+            sz_s, dl_s = calc_path_size(st_dir, perm_errors)
+            if sz_s >= min_bytes:
+                items.append(
+                    ScanItem(
+                        id=f"dev_codex_staging_{idx_s:02d}",
+                        category="dev",
+                        tier="L1",
+                        title=f"Codex 插件市场失败克隆临时残骸 ({st_dir.name})",
+                        size_bytes=sz_s,
+                        action_type="path_item",
+                        target_path=str(st_dir),
+                        note="超过 15 分钟未完成的插件克隆临时目录，可安全清理",
+                        dataless_skipped=dl_s,
+                    )
+                )
 
     # 6. Playwright smart orphan-revision detector (always safe even when ms-playwright is whitelisted!)
     pw_lib = HOME / "Library" / "Caches" / "ms-playwright"

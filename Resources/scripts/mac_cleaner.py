@@ -23,6 +23,7 @@ import json
 import os
 import plistlib
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -2114,6 +2115,47 @@ def move_to_trash(target: Path) -> Path:
     return dest
 
 
+_CLEAN_PAUSED = False
+_CLEAN_CANCELLED = False
+_PROGRESS_STDERR = False
+_CURRENT_PROG_CTX: Dict[str, object] = {}
+
+
+def _emit_clean_progress(payload: Dict[str, object]) -> None:
+    if not _PROGRESS_STDERR:
+        return
+    try:
+        sys.stderr.write("__MG_PROG__" + json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def _handle_sig_pause(signum: int, frame: object) -> None:
+    global _CLEAN_PAUSED
+    _CLEAN_PAUSED = True
+    _emit_clean_progress({"phase": "paused"})
+
+
+def _handle_sig_resume(signum: int, frame: object) -> None:
+    global _CLEAN_PAUSED
+    _CLEAN_PAUSED = False
+    _emit_clean_progress({"phase": "resumed"})
+
+
+def _handle_sig_cancel(signum: int, frame: object) -> None:
+    global _CLEAN_CANCELLED, _CLEAN_PAUSED
+    _CLEAN_CANCELLED = True
+    _CLEAN_PAUSED = False
+    _emit_clean_progress({"phase": "stopping"})
+
+
+def _wait_if_paused_or_cancelled() -> bool:
+    while _CLEAN_PAUSED and not _CLEAN_CANCELLED:
+        time.sleep(0.05)
+    return _CLEAN_CANCELLED
+
+
 def clean_path_target(path_str: str, action_type: str, mode: str) -> Tuple[bool, str]:
     is_trash_target = os.path.realpath(path_str) == str(TRASH_DIR)
     forbidden, reason = is_forbidden_path(path_str, allow_trash_root=is_trash_target)
@@ -2133,7 +2175,16 @@ def clean_path_target(path_str: str, action_type: str, mode: str) -> Tuple[bool,
                 return False, "expected directory for path_contents"
             moved_or_deleted = 0
             errors: List[str] = []
-            for child in list(target.iterdir()):
+            children = list(target.iterdir())
+            total_children = len(children)
+            report_step = max(1, total_children // 16) if total_children >= 8 else 0
+            base_done = int(_CURRENT_PROG_CTX.get("done_bytes", 0))
+            item_est = int(_CURRENT_PROG_CTX.get("item_bytes", 0))
+            tot_est = int(_CURRENT_PROG_CTX.get("total_bytes", 0))
+
+            for c_idx, child in enumerate(children):
+                if _wait_if_paused_or_cancelled():
+                    return moved_or_deleted > 0, f"stopped safely after {moved_or_deleted} entries"
                 c_forb, c_reason = is_forbidden_path(str(child))
                 if c_forb:
                     errors.append(f"skipped protected child {child.name}: {c_reason}")
@@ -2149,11 +2200,23 @@ def clean_path_target(path_str: str, action_type: str, mode: str) -> Tuple[bool,
                     moved_or_deleted += 1
                 except Exception as exc:
                     errors.append(f"{child.name}: {exc}")
+
+                if report_step > 0 and ((c_idx + 1) % report_step == 0):
+                    frac = min(0.96, float(c_idx + 1) / float(max(1, total_children)))
+                    _emit_clean_progress({
+                        "phase": "subprogress",
+                        "done_bytes": base_done + int(item_est * frac),
+                        "total_bytes": tot_est,
+                        "sub_fraction": round(frac, 3),
+                    })
+
             if errors:
                 return moved_or_deleted > 0, f"processed {moved_or_deleted} entries with errors: {'; '.join(errors[:3])}"
             return True, f"{'moved to Trash' if effective_mode == 'trash' else 'deleted'} {moved_or_deleted} entries"
 
         if action_type == "path_item":
+            if _wait_if_paused_or_cancelled():
+                return False, "stopped before item removal"
             if effective_mode == "trash":
                 dest = move_to_trash(target)
                 return True, f"moved to Trash -> {dest.name}"
@@ -2195,14 +2258,48 @@ def cmd_clean(args: argparse.Namespace) -> int:
         print("Error: another cleanup is currently running (cleaner.lock held).", file=sys.stderr)
         return 3
 
+    global _CLEAN_PAUSED, _CLEAN_CANCELLED, _PROGRESS_STDERR, _CURRENT_PROG_CTX
+    _CLEAN_PAUSED = False
+    _CLEAN_CANCELLED = False
+    _PROGRESS_STDERR = bool(getattr(args, "progress_stderr", False))
+    if _PROGRESS_STDERR:
+        signal.signal(signal.SIGUSR1, _handle_sig_pause)
+        signal.signal(signal.SIGUSR2, _handle_sig_resume)
+        signal.signal(signal.SIGTERM, _handle_sig_cancel)
+        signal.signal(signal.SIGINT, _handle_sig_cancel)
+
     before_disk = get_disk_stats("/")
     results: List[Dict[str, object]] = []
+    total_count = len(requested_ids)
+    total_req_bytes = sum(int(by_id[i].get("size_bytes", 0)) for i in requested_ids if i in by_id)
+    cum_done_bytes = 0
 
-    for item_id in requested_ids:
+    for idx, item_id in enumerate(requested_ids):
+        if _wait_if_paused_or_cancelled():
+            break
         item = by_id.get(item_id)
         if not item:
             results.append({"id": item_id, "status": "error", "detail": "ID not found in last_scan.json"})
             continue
+
+        item_bytes = int(item.get("size_bytes", 0))
+        item_cat = str(item.get("category", "caches"))
+        _CURRENT_PROG_CTX = {
+            "done_bytes": cum_done_bytes,
+            "item_bytes": item_bytes,
+            "total_bytes": total_req_bytes,
+        }
+        _emit_clean_progress({
+            "phase": "item_start",
+            "index": idx + 1,
+            "total": total_count,
+            "id": item_id,
+            "title": str(item.get("title", item_id)),
+            "category": item_cat,
+            "item_bytes": item_bytes,
+            "done_bytes": cum_done_bytes,
+            "total_bytes": total_req_bytes,
+        })
 
         if item["tier"] == "L3" or item["action_type"] == "advisory":
             results.append({
@@ -2255,22 +2352,39 @@ def cmd_clean(args: argparse.Namespace) -> int:
                 results.append({"id": item_id, "status": "error", "detail": "missing command"})
                 continue
             rc, out, err = run_cmd_capture(cmd, timeout=180)
+            st = "ok" if rc == 0 else "error"
             results.append({
                 "id": item_id,
-                "status": "ok" if rc == 0 else "error",
+                "status": st,
                 "title": item["title"],
                 "estimated_bytes": item["size_bytes"],
                 "detail": (out or err or f"exit code {rc}")[:300],
             })
         else:
             ok, detail = clean_path_target(target_path, item["action_type"], args.mode)
+            st = "ok" if ok else "error"
             results.append({
                 "id": item_id,
-                "status": "ok" if ok else "error",
+                "status": st,
                 "title": item["title"],
                 "estimated_bytes": item["size_bytes"],
                 "detail": detail,
             })
+
+        if results and results[-1].get("status") == "ok":
+            cum_done_bytes += item_bytes
+        _emit_clean_progress({
+            "phase": "item_done",
+            "index": idx + 1,
+            "total": total_count,
+            "id": item_id,
+            "category": item_cat,
+            "status": results[-1].get("status", "ok") if results else "ok",
+            "done_bytes": cum_done_bytes,
+            "total_bytes": total_req_bytes,
+        })
+        if _CLEAN_CANCELLED:
+            break
 
     after_disk = get_disk_stats("/")
     delta_avail = int(after_disk["available_bytes"]) - int(before_disk["available_bytes"])
@@ -2278,6 +2392,7 @@ def cmd_clean(args: argparse.Namespace) -> int:
     summary = {
         "timestamp": dt.datetime.now().isoformat(timespec="seconds"),
         "dry_run": is_dry_run,
+        "cancelled": _CLEAN_CANCELLED,
         "mode": args.mode,
         "before_available_bytes": before_disk["available_bytes"],
         "after_available_bytes": after_disk["available_bytes"],
@@ -2285,7 +2400,7 @@ def cmd_clean(args: argparse.Namespace) -> int:
         "results": results,
     }
 
-    if not is_dry_run:
+    if not is_dry_run and results:
         append_audit_log(summary)
 
     if args.json:
@@ -3162,6 +3277,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cl.add_argument("--include-running", action="store_true", help="Allow cleaning items whose app appears running")
     p_cl.add_argument("--dry-run", action="store_true", help="Preview without modifying disk")
     p_cl.add_argument("--confirm", action="store_true", help="Required flag to actually execute cleanup")
+    p_cl.add_argument("--progress-stderr", action="store_true", help="Stream live __MG_PROG__ telemetry to stderr")
     p_cl.add_argument("--json", action="store_true", help="Output JSON")
     p_cl.set_defaults(func=cmd_clean)
 

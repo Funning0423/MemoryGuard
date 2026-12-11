@@ -133,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var speedStatusItem: NSStatusItem?
     private let menuPanelController = MenuBarPanelController()
     private var isBannerOnlyProcess = false
+    private var isConfirmedSafeQuit = false
     private var ringTickCounter: Int = 0
     private var cachedRingRatio: Double = 0.55
 
@@ -265,12 +266,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         if isBannerOnlyProcess { return false }
+        if SmartCleanViewModel.shared.isInFlightSession { return false }
         return !hasAnyMenuBarItemEnabled && !showDockIconEnabled
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let cleanVM = SmartCleanViewModel.shared
+        guard !isBannerOnlyProcess && !isConfirmedSafeQuit && cleanVM.isInFlightSession else {
+            return .terminateNow
+        }
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "正在执行空间清理，确定要退出吗？"
+        alert.informativeText = "当前处理至第 \(min(cleanVM.totalCleanItems, max(1, cleanVM.currentItemIndex))) / \(cleanVM.totalCleanItems) 项。选择「后台继续清理」仅隐藏窗口而不中断任务；若需立即退出，请选择「安全结束并退出」，系统将在当前单文件边界收尾并保存清理日志。"
+        alert.addButton(withTitle: "后台继续清理")
+        alert.addButton(withTitle: "安全结束并退出")
+        alert.addButton(withTitle: "取消")
+
+        NSApp.activate(ignoringOtherApps: true)
+        let resp = alert.runModal()
+        if resp == .alertFirstButtonReturn {
+            mainWindow?.orderOut(nil)
+            return .terminateCancel
+        } else if resp == .alertSecondButtonReturn {
+            cleanVM.stopCleaningSafely { [weak self] in
+                self?.isConfirmedSafeQuit = true
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
+        return .terminateCancel
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         if isBannerOnlyProcess { return true }
-        if !hasAnyMenuBarItemEnabled && !showDockIconEnabled {
+        if !hasAnyMenuBarItemEnabled && !showDockIconEnabled && !SmartCleanViewModel.shared.isInFlightSession {
             NSApp.terminate(nil)
             return true
         }

@@ -49,6 +49,10 @@ final class HistoryViewModel: ObservableObject {
     }
 
     func runQuickCleanNow() {
+        if SmartCleanViewModel.shared.isInFlightSession {
+            NavigationState.shared.selectedTab = .smartClean
+            return
+        }
         guard !isRunningClean else { return }
         isRunningClean = true
         let script = CleanerScriptLocator.scriptPath
@@ -72,7 +76,7 @@ final class HistoryViewModel: ObservableObject {
     }
 
     func triggerAutoGuardCheckIfNeeded() {
-        guard !isRunningClean else { return }
+        guard !isRunningClean && !SmartCleanViewModel.shared.isInFlightSession else { return }
         let curDisk = DiskOverview.current()
         let curCfg = GuardSummaryConfig.load()
         disk = curDisk

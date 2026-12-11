@@ -156,6 +156,7 @@ struct MenuBarPopoverView: View {
     @ObservedObject var monitor = SystemMonitorEngine.shared
     @ObservedObject var netEngine = NetworkSpeedEngine.shared
     @ObservedObject var bucketCache = StorageQuickSnapshotCache.shared
+    @ObservedObject var cleanVM = SmartCleanViewModel.shared
     @ObservedObject var historyVM: HistoryViewModel
     @StateObject private var ui = MenuPanelHoverState()
     var initialNetworkTab: Bool = false
@@ -311,10 +312,18 @@ struct MenuBarPopoverView: View {
                         .foregroundStyle(titleCol)
                     Spacer(minLength: 2)
                     pillAction(
-                        label: historyVM.isRunningClean ? "清理中" : "清理",
+                        label: cleanVM.isInFlightSession
+                            ? (cleanVM.stage == .paused ? "已暂停" : "\(Int(round(cleanVM.cleanProgress * 100)))%")
+                            : (historyVM.isRunningClean ? "清理中" : "清理"),
                         hovered: ui.diskActionHovered,
-                        disabled: historyVM.isRunningClean,
-                        action: { historyVM.runQuickCleanNow() }
+                        disabled: historyVM.isRunningClean && !cleanVM.isInFlightSession,
+                        action: {
+                            if cleanVM.isInFlightSession {
+                                onOpenMainApp(.smartClean)
+                            } else {
+                                historyVM.runQuickCleanNow()
+                            }
+                        }
                     )
                     .onHover { ui.diskActionHovered = $0 }
                 }
@@ -341,6 +350,9 @@ struct MenuBarPopoverView: View {
     }
 
     private var storageStatusSubtitle: String {
+        if cleanVM.isInFlightSession {
+            return cleanVM.stage == .paused ? "深度清理已暂停 · 点击查看" : "深度清理进行中 · 点击查看"
+        }
         if historyVM.isRunningClean { return "正在自动清理释放空间…" }
         if historyVM.disk.availableBytes < historyVM.guardCfg.thresholdBytes {
             if !historyVM.guardCfg.enabled { return "可用空间（守护已暂停）" }

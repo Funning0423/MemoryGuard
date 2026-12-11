@@ -47,6 +47,7 @@ struct MainStorageSuiteView: View {
     @ObservedObject var historyVM: HistoryViewModel
     @ObservedObject var iconTheme = AppIconThemeManager.shared
     @ObservedObject var advisor = AIProcessAdvisor.shared
+    @ObservedObject var cleanVM = SmartCleanViewModel.shared
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra: Bool = true
     @AppStorage("showDockIcon") private var showDockIcon: Bool = true
 
@@ -109,6 +110,22 @@ struct MainStorageSuiteView: View {
                             .foregroundStyle(isSel ? Color.white : .primary)
                             .lineLimit(1)
                         Spacer()
+                        if tab == .smartClean && cleanVM.isInFlightSession {
+                            let paused = (cleanVM.stage == .paused)
+                            Text(paused ? "暂停" : "\(Int(round(cleanVM.cleanProgress * 100)))%")
+                                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(isSel ? Color.white : (paused ? Color.orange : Color.accentColor))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    Capsule().fill(
+                                        isSel
+                                            ? Color.white.opacity(0.22)
+                                            : (paused ? Color.orange.opacity(0.14) : Color.accentColor.opacity(0.13))
+                                    )
+                                )
+                        }
                     }
                     .padding(.horizontal, 11)
                     .padding(.vertical, 8)

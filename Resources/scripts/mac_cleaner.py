@@ -144,6 +144,7 @@ EXCLUDED_USER_CACHE_PREFIXES: Tuple[str, ...] = (
     "PassKit",
     "com.apple.siri",
     "com.apple.Spotlight",
+    "com.apple.helpd",
 )
 
 ELECTRON_SAFE_CACHE_SUBDIRS: Tuple[str, ...] = (
@@ -2501,10 +2502,21 @@ def cmd_quick_clean(args: argparse.Namespace) -> int:
     before_disk = get_disk_stats("/")
     results: List[Dict[str, object]] = []
     advisory_notes: List[Dict[str, object]] = []
+    active_builds = detect_active_build_families()
 
     for it in items:
         if it.tier == "L3" or it.action_type == "advisory":
             advisory_notes.append({"id": it.id, "title": it.title, "size_bytes": it.size_bytes, "note": it.note})
+            continue
+        build_block = is_item_blocked_by_active_build(it, active_builds)
+        if build_block:
+            results.append({
+                "id": it.id,
+                "title": it.title,
+                "status": "skipped",
+                "estimated_bytes": it.size_bytes,
+                "detail": f"protected while active build/dev runtime running ({build_block})",
+            })
             continue
         if not it.quick_eligible:
             results.append({
@@ -2761,24 +2773,30 @@ def send_macos_notification(title: str, subtitle: str, message: str, is_alert: b
 
 
 def detect_active_build_families() -> Set[str]:
-    """Detect active package managers / compilers so unattended cleanup never races an in-flight install/build."""
-    rc, out, _ = run_cmd_capture(["ps", "-axo", "comm="], timeout=5)
+    """Detect active package managers / compilers / dev workspaces (including bun.exe, node builders & Orca) so automated cleanup never wipes active toolchain caches."""
+    rc, out, _ = run_cmd_capture(["ps", "-axo", "command="], timeout=5)
     if rc != 0:
         return set()
     active: Set[str] = set()
+    js_tokens = (
+        "bun.exe", "/bin/bun", "pnpm", "/npm", "yarn", "node-gyp",
+        "electron-builder", "electron-packager", "electron-vite",
+        "/vite", "vitest", "esbuild", "swc", "/orca/",
+    )
     for line in out.splitlines():
-        base = os.path.basename(line.strip()).lower()
-        if not base:
+        low = line.strip().lower()
+        if not low:
             continue
-        if base in ("pnpm", "npm", "yarn", "bun", "node-gyp", "electron-builder"):
+        first_bin = os.path.basename(low.split()[0]) if low.split() else ""
+        if first_bin in ("pnpm", "npm", "yarn", "bun", "bun.exe", "node-gyp", "electron-builder") or any(tok in low for tok in js_tokens):
             active.add("js_pkg")
-        elif base in ("brew",):
+        if first_bin == "brew" or "/bin/brew " in low:
             active.add("brew")
-        elif base in ("uv", "pip", "pip3"):
+        if first_bin in ("uv", "pip", "pip3") or " uv " in low:
             active.add("py_pkg")
-        elif base in ("cargo", "rustc"):
+        if first_bin in ("cargo", "rustc"):
             active.add("rust")
-        elif base in ("xcodebuild", "swift-build", "swift-package", "swiftc", "swift-frontend", "clang"):
+        if first_bin in ("xcodebuild", "swift-build", "swift-package", "swiftc", "swift-frontend", "clang"):
             active.add("apple_build")
     return active
 
@@ -2788,10 +2806,16 @@ def is_item_blocked_by_active_build(item: ScanItem, active_builds: Set[str]) -> 
         return None
     tp = (item.target_path or "").lower()
     if "js_pkg" in active_builds:
-        if item.id in ("dev_pnpm", "dev_npm", "dev_bun_cache") or any(
-            tok in tp for tok in ("/caches/pnpm", "/caches/npm", "/caches/yarn", "/caches/bun", "/caches/electron", "/caches/node-gyp", "swc-native")
+        js_cache_tokens = (
+            "/caches/pnpm", "/caches/npm", "/caches/yarn", "/caches/bun",
+            "/caches/electron", "/caches/node-gyp", "swc-native",
+            "/caches/typescript", "/caches/esbuild", "/caches/turbo",
+            "/caches/vite", "/caches/ms-playwright", "/.npm/", "/.cache/node",
+        )
+        if item.id in ("dev_pnpm", "dev_npm", "dev_npm_cacache", "dev_node_cache", "dev_bun_cache") or any(
+            tok in tp for tok in js_cache_tokens
         ):
-            return "active JS package/build process running"
+            return "active JS/Bun/Electron/Orca runtime or build running"
     if "brew" in active_builds and (item.id == "dev_brew" or "/caches/homebrew" in tp):
         return "active Homebrew process running"
     if "py_pkg" in active_builds and (item.id in ("dev_uv", "dev_pip") or "/caches/uv" in tp or "/caches/pip" in tp):
@@ -2848,13 +2872,14 @@ def execute_auto_guard_check(
     state["last_check_at"] = now_iso
     state["last_available_bytes"] = before_avail
 
-    # Sync with C gatekeeper: if GUARD_MUTE_FILE was unlinked (because disk recovered >= recover_gb
-    # or dropped below emergency retrigger floor), or if disk dropped >= 300 MB further since last run,
-    # immediately clear any stale circuit-breaker / cooldown so fresh junk is cleaned without deadlock.
+    # Sync with C gatekeeper: clear circuit-breaker / cooldown ONLY when disk genuinely recovered >= recover_gb
+    # or mute file was explicitly removed. While circuit_open is active (no cleanable cache left on disk),
+    # do NOT break backoff just because an active project/build wrote more files (prevents infinite scan churn!).
     last_after = int(state.get("last_after_bytes", 0))
-    dropped_further = (last_after > 0) and ((last_after - before_avail) >= 300 * 1024 * 1024)
-    gate_unmuted = cfg.get("enabled", True) and (not GUARD_MUTE_FILE.exists())
-    if not dry_run and (before_avail >= recover_bytes or gate_unmuted or dropped_further):
+    is_cb_active = bool(state.get("circuit_open")) and (now_epoch < int(state.get("circuit_until_epoch", 0)))
+    dropped_sharply_in_cooldown = (not is_cb_active) and (last_after > 0) and ((last_after - before_avail) >= 1536 * 1024 * 1024)
+    gate_unmuted = cfg.get("enabled", True) and (not GUARD_MUTE_FILE.exists()) and (not is_cb_active)
+    if not dry_run and (before_avail >= recover_bytes or gate_unmuted or dropped_sharply_in_cooldown):
         if state.get("circuit_open") or int(state.get("cooldown_until_epoch", 0)) > now_epoch:
             state["circuit_open"] = False
             state["circuit_until_epoch"] = 0
@@ -2959,8 +2984,9 @@ def execute_auto_guard_check(
 
         after_avail = fast_available_bytes("/")
         delta_avail = after_avail - before_avail
-        min_freed_bytes = int(cfg.get("circuit_breaker_min_freed_mb", 200)) * 1024 * 1024
-        tripped_cb = (not dry_run) and (after_avail < threshold_bytes) and (delta_avail < min_freed_bytes)
+        attributed_freed = min(max(0, delta_avail), est_cleaned_bytes + 50 * 1024 * 1024) if est_cleaned_bytes > 0 else 0
+        min_freed_bytes = int(cfg.get("circuit_breaker_min_freed_mb", 100)) * 1024 * 1024
+        tripped_cb = (not dry_run) and (after_avail < threshold_bytes) and (attributed_freed < min_freed_bytes)
 
         summary: Dict[str, object] = {
             "timestamp": now_iso,
@@ -3051,8 +3077,13 @@ def sync_guard_mute_file(cfg: Dict[str, object], state: Dict[str, object]) -> No
     cd_ep = int(state.get("cooldown_until_epoch", 0))
     until_ep = max(cb_ep, cd_ep)
     if until_ep > int(time.time()):
-        last_after = int(state.get("last_after_bytes", 0))
-        retrigger_below = max(0, last_after - 300 * 1024 * 1024) if last_after > 0 else 0
+        # When circuit_open is active (nothing cleanable left), set retrigger_below=0 so active builds writing
+        # disk blocks do NOT break the 30-min circuit-breaker backoff!
+        if state.get("circuit_open"):
+            retrigger_below = 0
+        else:
+            last_after = int(state.get("last_after_bytes", 0))
+            retrigger_below = max(0, last_after - 1536 * 1024 * 1024) if last_after > 0 else 0
         GUARD_MUTE_FILE.write_text(f"{until_ep} {retrigger_below}\n", encoding="utf-8")
     elif GUARD_MUTE_FILE.exists():
         try:

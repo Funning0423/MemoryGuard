@@ -45,10 +45,11 @@ struct GuardSummaryConfig {
 
     func shouldTriggerImmediately(availableBytes: Int64) -> Bool {
         guard enabled, availableBytes < thresholdBytes else { return false }
+        if isCircuitOpen { return false }
         if retriggerBelowBytes > 0 && availableBytes <= retriggerBelowBytes {
             return true
         }
-        return !isCircuitOpen && cooldownRemainingMin == 0
+        return cooldownRemainingMin == 0
     }
 
     static func load() -> GuardSummaryConfig {

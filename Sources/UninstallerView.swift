@@ -79,11 +79,39 @@ struct InstalledAppBundle: Identifiable {
 }
 
 struct LibraryDirIndex {
+    static let exclusiveAppExts: Set<String> = [
+        "pvm", "pvmz", "macvm", "vmwarevm", "vmdk", "utm",
+        "vbox", "vdi", "qcow2", "ova", "fcpbundle", "imovielibrary",
+        "logicx", "band"
+    ]
+
+    private static let appleSystemLibraryDirs: Set<String> = [
+        "Accessibility", "Accounts", "AppleMediaServices", "Application Scripts",
+        "Application Support", "Assistant", "Assistants", "Audio", "Autosave Information",
+        "Biome", "Caches", "CallServices", "CloudStorage", "ColorPickers", "Colors",
+        "Compositions", "Contacts", "ContainerManager", "Containers", "Cookies",
+        "CoreFollowUp", "Daemon Containers", "DataDeliveryServices", "Developer",
+        "Dictionaries", "DoNotDisturb", "DuetExpertCenter", "Favorites", "Finance",
+        "FinanceBackup", "FontCollections", "Fonts", "FrontBoard", "GameKit",
+        "Group Containers", "GroupContainersAlias", "HTTPStorages", "HomeKit",
+        "IdentityServices", "Input Methods", "IntelligencePlatform", "Intents",
+        "Internet Plug-Ins", "Keyboard Layouts", "KeyboardServices", "Keychains",
+        "LanguageModeling", "LaunchAgents", "LaunchDaemons", "LockdownMode", "Logs",
+        "Mail", "MediaAnalysis", "Messages", "Metadata", "Mobile Documents", "News",
+        "PDF Services", "Passes", "PersonalizationPortrait", "Photos", "PreferencePanes",
+        "Preferences", "Printers", "Private Documents", "PrivateCloudCompute", "QuickLook",
+        "Receipts", "Reminders", "Safari", "SafariSafeBrowsing", "Screen Savers", "Scripts",
+        "Security", "Services", "Sharing", "Shortcuts", "Sounds", "Speech", "Spelling",
+        "Spotlight", "StatusKit", "Suggestions", "SystemExtensions", "Translation", "Trial",
+        "UnifiedAssetFramework", "Updates", "Weather", "WebKit", "Workflows"
+    ]
+
     let home: URL
     let lib: URL
     let darwinCacheRoot: URL?
     let entriesByDir: [String: [URL]]
     let vendorSubdirs: [URL]
+    let exclusivePackagesByExt: [String: [URL]]
 
     static func build(home: URL) -> LibraryDirIndex {
         let fm = FileManager.default
@@ -102,6 +130,20 @@ struct LibraryDirIndex {
         map["/Library/LaunchDaemons"] = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: "/Library/LaunchDaemons"), includingPropertiesForKeys: nil)) ?? []
         map["/Library/Application Support"] = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: "/Library/Application Support"), includingPropertiesForKeys: nil)) ?? []
 
+        // Top-level non-Apple vendor dirs in ~/Library & /Library (e.g. ~/Library/Parallels, /Library/Parallels, ~/Library/com.tencent.meeting)
+        let topUserLib = ((try? fm.contentsOfDirectory(at: lib, includingPropertiesForKeys: nil)) ?? []).filter { u in
+            let n = u.lastPathComponent
+            return !n.hasPrefix(".") && !n.hasPrefix("com.apple.") && !appleSystemLibraryDirs.contains(n)
+        }
+        map["TOP_USER_LIBRARY"] = topUserLib
+
+        let sysLib = URL(fileURLWithPath: "/Library")
+        let topSysLib = ((try? fm.contentsOfDirectory(at: sysLib, includingPropertiesForKeys: nil)) ?? []).filter { u in
+            let n = u.lastPathComponent
+            return !n.hasPrefix(".") && !n.hasPrefix("Apple") && !appleSystemLibraryDirs.contains(n)
+        }
+        map["TOP_SYS_LIBRARY"] = topSysLib
+
         var dcURL: URL? = nil
         var buf = [CChar](repeating: 0, count: Int(PATH_MAX))
         if confstr(_CS_DARWIN_USER_CACHE_DIR, &buf, buf.count) > 0 {
@@ -114,14 +156,51 @@ struct LibraryDirIndex {
         for parentRel in ["Application Support", "Caches"] {
             for d1 in map[parentRel] ?? [] {
                 let n = d1.lastPathComponent
-                if ["Google", "Citro Labs", "Microsoft", "BraveSoftware", "Mozilla", "JetBrains", "Adobe"].contains(n) {
+                if ["Google", "Citro Labs", "Microsoft", "BraveSoftware", "Mozilla", "JetBrains", "Adobe", "Netease"].contains(n) {
                     if let subList = try? fm.contentsOfDirectory(at: d1, includingPropertiesForKeys: nil) {
                         vSubs.append(contentsOf: subList)
                     }
                 }
             }
         }
-        return LibraryDirIndex(home: home, lib: lib, darwinCacheRoot: dcURL, entriesByDir: map, vendorSubdirs: vSubs)
+
+        // Shallow 2-level index for VM disk images (.pvm, .vmwarevm, .utm, .vdi, .vbox) & media vaults
+        var pkgByExt: [String: [URL]] = [:]
+        var seenPkg: Set<String> = []
+        let scanRoots: [(URL, Int)] = [
+            (home.appendingPathComponent("Parallels"), 2),
+            (URL(fileURLWithPath: "/Users/Shared/Parallels"), 2),
+            (home.appendingPathComponent("Virtual Machines.localized"), 2),
+            (home.appendingPathComponent("VirtualBox VMs"), 2),
+            (home.appendingPathComponent("Documents"), 2),
+            (home.appendingPathComponent("Downloads"), 2),
+            (home.appendingPathComponent("Desktop"), 2),
+            (home.appendingPathComponent("Movies"), 1)
+        ]
+        for (root, maxD) in scanRoots where fm.fileExists(atPath: root.path) {
+            guard let lvl1 = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
+            for u1 in lvl1 where !u1.lastPathComponent.hasPrefix(".") {
+                let ext1 = u1.pathExtension.lowercased()
+                if exclusiveAppExts.contains(ext1) {
+                    if seenPkg.insert(u1.path).inserted { pkgByExt[ext1, default: []].append(u1) }
+                    continue
+                }
+                if maxD >= 2, ((try? u1.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false),
+                   let lvl2 = try? fm.contentsOfDirectory(at: u1, includingPropertiesForKeys: nil) {
+                    for u2 in lvl2 where !u2.lastPathComponent.hasPrefix(".") {
+                        let ext2 = u2.pathExtension.lowercased()
+                        if exclusiveAppExts.contains(ext2), seenPkg.insert(u2.path).inserted {
+                            pkgByExt[ext2, default: []].append(u2)
+                        }
+                    }
+                }
+            }
+        }
+
+        return LibraryDirIndex(
+            home: home, lib: lib, darwinCacheRoot: dcURL,
+            entriesByDir: map, vendorSubdirs: vSubs, exclusivePackagesByExt: pkgByExt
+        )
     }
 }
 
@@ -338,9 +417,10 @@ final class UninstallerViewModel: ObservableObject {
 
                     var localDenied = false
                     let appSize = FastDiskSizer.physicalSize(of: url, maxDepth: 24, permissionDenied: &localDenied)
+                    let declaredExts = Self.extractDeclaredPackageExtensions(from: dict)
                     let assoc = Self.resolveDeepAssociations(
                         fileBase: fileBase, displayName: disp, localizedName: localizedDisp,
-                        bundleId: bid, index: index, denied: &localDenied
+                        bundleId: bid, declaredExts: declaredExts, index: index, denied: &localDenied
                     )
 
                     var icon: NSImage = NSImage()
@@ -385,9 +465,42 @@ extension UninstallerViewModel {
             .replacingOccurrences(of: "_", with: "")
     }
 
+    static func extractDeclaredPackageExtensions(from plist: [String: Any]?) -> Set<String> {
+        guard let plist = plist else { return [] }
+        var exts: Set<String> = []
+        if let docTypes = plist["CFBundleDocumentTypes"] as? [[String: Any]] {
+            for dt in docTypes {
+                if let arr = dt["CFBundleTypeExtensions"] as? [String] {
+                    for e in arr {
+                        let low = e.lowercased()
+                        if LibraryDirIndex.exclusiveAppExts.contains(low) { exts.insert(low) }
+                    }
+                }
+            }
+        }
+        for utKey in ["UTExportedTypeDeclarations", "UTImportedTypeDeclarations"] {
+            if let decls = plist[utKey] as? [[String: Any]] {
+                for d in decls {
+                    if let spec = d["UTTypeTagSpecification"] as? [String: Any] {
+                        if let arr = spec["public.filename-extension"] as? [String] {
+                            for e in arr {
+                                let low = e.lowercased()
+                                if LibraryDirIndex.exclusiveAppExts.contains(low) { exts.insert(low) }
+                            }
+                        } else if let single = spec["public.filename-extension"] as? String {
+                            let low = single.lowercased()
+                            if LibraryDirIndex.exclusiveAppExts.contains(low) { exts.insert(low) }
+                        }
+                    }
+                }
+            }
+        }
+        return exts
+    }
+
     static func resolveDeepAssociations(
         fileBase: String, displayName: String, localizedName: String,
-        bundleId: String, index: LibraryDirIndex, denied: inout Bool
+        bundleId: String, declaredExts: Set<String>, index: LibraryDirIndex, denied: inout Bool
     ) -> [AppAssociatedPath] {
         let fm = FileManager.default
         var results: [AppAssociatedPath] = []
@@ -434,12 +547,16 @@ extension UninstallerViewModel {
             ("Cookies", "Cookies 存储"),
             ("Application Scripts", "应用脚本"),
             ("LaunchAgents", "用户级自启动项"),
+            ("TOP_USER_LIBRARY", "独立厂商资源目录"),
             ("/Library/Application Support", "系统级应用数据"),
+            ("TOP_SYS_LIBRARY", "系统级厂商支持目录"),
             ("/Library/LaunchAgents", "系统级自启动代理"),
             ("/Library/LaunchDaemons", "系统级后台服务")
         ]
 
         let isProtectedWorkspaceApp = (baseNorm == "orca")
+        let nonGenericVendor = !vendorToken.isEmpty && vendorToken.count >= 5
+            && !["apple", "github", "electron", "chromium", "google", "microsoft", "tencent"].contains(vendorToken)
 
         for (dirKey, kindLabel) in dirSpecs {
             for entry in index.entriesByDir[dirKey] ?? [] {
@@ -457,6 +574,11 @@ extension UninstallerViewModel {
                 }
                 if !matched && normNames.contains(enorm) {
                     matched = true
+                }
+                if !matched && (dirKey == "TOP_USER_LIBRARY" || dirKey == "TOP_SYS_LIBRARY" || dirKey == "Application Support" || dirKey == "/Library/Application Support") {
+                    if nonGenericVendor && enorm == vendorToken {
+                        matched = true
+                    }
                 }
                 if !matched && dirKey == "Group Containers" {
                     if bidLow == "com.tencent.weworkmac" && (elow.contains("weworkmac") || elow.contains("wecomagent")) { matched = true }
@@ -493,10 +615,52 @@ extension UninstallerViewModel {
             ("qoderworkcn", [home.appendingPathComponent(".qoderworkcn")], "QoderWork CN 本地空间（默认保护不勾选）"),
             ("qoderwork", [home.appendingPathComponent(".qoderwork")], "QoderWork 本地空间（默认保护不勾选）"),
             ("claude", [home.appendingPathComponent(".claude")], "Claude 本地配置与历史（默认保护不勾选）"),
-            ("orca", [home.appendingPathComponent("orca"), home.appendingPathComponent(".cache/orca-node-runtime")], "Orca 核心源码与运行时（受保护，默认不勾选）")
+            ("orca", [home.appendingPathComponent("orca"), home.appendingPathComponent(".cache/orca-node-runtime")], "Orca 核心源码与运行时（受保护，默认不勾选）"),
+            ("parallelsdesktop", [home.appendingPathComponent("Applications (Parallels)")], "Parallels 虚拟机快捷应用包"),
+            ("cocosdashboard", [home.appendingPathComponent(".Cocos"), home.appendingPathComponent("Cocos")], "Cocos 引擎与本地组件仓库（默认保护）"),
+            ("cocoscreator", [home.appendingPathComponent(".Cocos"), home.appendingPathComponent("Cocos")], "Cocos 引擎与本地组件仓库（默认保护）"),
+            ("ollama", [home.appendingPathComponent(".ollama"), home.appendingPathComponent("ollama")], "Ollama 本地大模型权重仓库（默认保护）"),
+            ("lmstudio", [home.appendingPathComponent(".lmstudio"), home.appendingPathComponent(".cache/lm-studio")], "LM Studio 本地大模型权重仓库（默认保护）"),
+            ("orbstack", [home.appendingPathComponent("OrbStack"), home.appendingPathComponent(".orbstack")], "OrbStack 容器与虚拟机镜像（默认保护）"),
+            ("docker", [home.appendingPathComponent(".docker")], "Docker 本地配置与镜像缓存（默认保护）"),
+            ("androidstudio", [home.appendingPathComponent("Library/Android"), home.appendingPathComponent(".android"), home.appendingPathComponent(".gradle"), home.appendingPathComponent("AndroidStudioProjects")], "Android SDK、模拟器镜像与构建缓存（默认保护）"),
+            ("xcode", [home.appendingPathComponent("Library/Developer/Xcode"), home.appendingPathComponent("Library/Developer/CoreSimulator")], "Xcode 编译产物与 iOS 模拟器镜像（默认保护）"),
+            ("wechatwebdevtools", [home.appendingPathComponent("WeChatProjects")], "微信开发者工具本地项目区（默认保护）"),
+            ("doubao", [home.appendingPathComponent("Doubao")], "豆包本地下载与工作目录（默认保护）")
         ]
-        for (key, urls, label) in workspaceMap where baseNorm == key || (key == "codex" && baseNorm.hasPrefix("codex")) {
-            for u in urls { add(u, kind: label, defaultChecked: false) }
+        for (key, urls, label) in workspaceMap where baseNorm == key || (key == "codex" && baseNorm.hasPrefix("codex")) || (key == "parallelsdesktop" && bidLow.hasPrefix("com.parallels.")) {
+            let defChk = (key == "parallelsdesktop")
+            for u in urls { add(u, kind: label, defaultChecked: defChk) }
+        }
+
+        // Associate exclusive Virtual Machine disk images (.pvm, .vmwarevm, .utm, .vdi, .vbox) & dedicated media vaults!
+        var ownedExts = declaredExts
+        if bidLow.hasPrefix("com.parallels.") || baseNorm.contains("parallels") {
+            ownedExts.formUnion(["pvm", "pvmz", "macvm"])
+        } else if bidLow.hasPrefix("com.vmware.") || baseNorm.contains("vmware") {
+            ownedExts.formUnion(["vmwarevm", "vmdk", "ova"])
+        } else if bidLow.contains("utmapp") || baseNorm == "utm" {
+            ownedExts.formUnion(["utm", "qcow2"])
+        } else if bidLow.contains("virtualbox") || baseNorm.contains("virtualbox") {
+            ownedExts.formUnion(["vbox", "vdi", "ova"])
+        } else if bidLow == "com.apple.finalcut" {
+            ownedExts.insert("fcpbundle")
+        } else if bidLow == "com.apple.imovieapp" {
+            ownedExts.insert("imovielibrary")
+        } else if bidLow.hasPrefix("com.apple.logic") {
+            ownedExts.insert("logicx")
+        } else if bidLow.hasPrefix("com.apple.garageband") {
+            ownedExts.insert("band")
+        }
+
+        let vmExts: Set<String> = ["pvm", "pvmz", "macvm", "hdd", "vmwarevm", "vmdk", "utm", "vbox", "vdi", "qcow2", "ova"]
+        for ext in ownedExts {
+            for pkgURL in index.exclusivePackagesByExt[ext] ?? [] {
+                let kindTitle = vmExts.contains(ext)
+                    ? "虚拟机镜像文件 · \(pkgURL.lastPathComponent)"
+                    : "专属工程资源库 · \(pkgURL.lastPathComponent)"
+                add(pkgURL, kind: kindTitle, defaultChecked: false)
+            }
         }
 
         return results.sorted { $0.sizeBytes > $1.sizeBytes }
@@ -681,15 +845,16 @@ struct AppUninstallerView: View {
                                     Text(app.name)
                                         .font(.system(size: 18, weight: .semibold))
                                         .lineLimit(1)
-                                    Text("v\(app.version)")
+                                        .layoutPriority(1)
+                                    let shortVer = app.version.count > 16 ? String(app.version.prefix(14)) + "…" : app.version
+                                    Text("v\(shortVer)")
                                         .font(.system(size: 11))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
-                                        .truncationMode(.middle)
-                                        .frame(maxWidth: 165)
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 1.5)
                                         .background(Capsule().fill(Color.primary.opacity(0.06)))
+                                        .fixedSize()
                                 }
                                 Text(app.bundleId.isEmpty ? app.appURL.path : "\(app.bundleId) · \(app.appURL.path)")
                                     .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)

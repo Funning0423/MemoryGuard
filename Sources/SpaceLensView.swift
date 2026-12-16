@@ -135,6 +135,19 @@ final class SpaceLensViewModel: ObservableObject {
                     if ftype == S_IFLNK { continue }
                     if ftype == S_IFDIR {
                         if name.hasSuffix(".app") || name.hasSuffix(".photoslibrary") { continue }
+                        let extLow = (name as NSString).pathExtension.lowercased()
+                        if LibraryDirIndex.exclusiveAppExts.contains(extLow) {
+                            let u = URL(fileURLWithPath: child)
+                            let pkgBytes = FastDiskSizer.physicalSize(of: u, maxDepth: 12)
+                            if pkgBytes >= minBytes {
+                                let mdate = Date(timeIntervalSince1970: TimeInterval(cst.st_mtimespec.tv_sec))
+                                big.append(SpaceEntry(
+                                    id: child, name: name, subtitle: "虚拟机 / 专属镜像包 · \(child)", url: u,
+                                    isDirectory: false, sizeBytes: pkgBytes, modifiedDate: mdate, canTrash: !child.contains("/Library/")
+                                ))
+                            }
+                            continue
+                        }
                         stack.append((child, depth + 1))
                     } else if ftype == S_IFREG {
                         let bytes = Int64(cst.st_blocks) * 512

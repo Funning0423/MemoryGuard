@@ -84,6 +84,20 @@ enum AppDirSlimClassifier {
             return (.coreProtected, "Git 版本历史仓库，切勿直接删除")
         }
 
+        // Virtual Machine / Emulator package & internal disk/RAM state classification
+        if ["pvm", "pvmz", "macvm", "vmwarevm", "utm"].contains(ext) {
+            return (.archivalOrDeps, "虚拟机完整镜像包，可点击左侧箭头继续展开查看内部磁盘与挂起内存文件")
+        }
+        if ["hdd", "vdi", "vmdk", "qcow2", "hds"].contains(ext) {
+            return (.coreProtected, "虚拟机核心系统硬盘数据（含虚拟机内全部系统与文件），除非弃用该虚拟机否则请保留")
+        }
+        if ["mem", "sav", "vmem", "vmss"].contains(ext) {
+            return (.coreProtected, "虚拟机休眠/挂起运行内存快照（启动虚拟机后执行正常『关机』即可自动释放此空间，勿直接强删）")
+        }
+        if ["pvs", "pvi", "vmx", "vbox", "nvram"].contains(ext) || low.hasPrefix("nvram.") {
+            return (.coreProtected, "虚拟机硬件引导与配置文件，建议保留")
+        }
+
         if isDir {
             if safeExactDirs.contains(low) || low.hasSuffix("cache") || low.hasSuffix("caches") || low.hasSuffix("_logs") {
                 return (.safeCache, "运行缓存或诊断日志，清理后应用会自动按需重建")

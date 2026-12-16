@@ -316,7 +316,36 @@ extension SystemMonitorEngine {
             guard let r = p.range(of: ".app/") else { return nil }
             let bundle = String(p[..<r.upperBound].dropLast())
             if bundle.contains("/System/Library/Frameworks/WebKit.framework") { return nil }
+            // macOS CommandLineTools / Framework Python wraps CLI python3 inside .../Python3.framework/.../Python.app;
+            // never treat that interpreter stub as a GUI app, otherwise unrelated scripts, MCPs & proxies merge into one "Python" group!
+            if bundle.contains("/Python.framework/") || bundle.contains("/Python3.framework/") || bundle.hasSuffix("/Resources/Python.app") {
+                return nil
+            }
             return bundle
+        }
+
+        // Pre-identify standalone script leaders (heavy >=200 MB scripts or launchd root scripts) and fixed-proxy trees
+        var scriptLeaderByPid: [pid_t: (key: String, title: String)] = [:]
+        for (pid, proc) in rawByPid where resolveOutermostApp(proc.path) == nil && !proc.path.contains("/.hermes/") {
+            let binLow = URL(fileURLWithPath: proc.path).lastPathComponent.lowercased()
+            if binLow == "mihomo" || proc.path.contains("fixed-proxy") {
+                scriptLeaderByPid[pid] = ("daemon:fixed-proxy", "本地网络代理 (fixed-proxy)")
+                continue
+            }
+            guard binLow.hasPrefix("python") || binLow == "node" || binLow == "bun" || binLow == "bun.exe" else { continue }
+            let args = Self.readProcArgs(pid: pid)
+            let joined = args.joined(separator: " ")
+            if joined.contains("fixed-proxy") || joined.contains("mihomo") {
+                scriptLeaderByPid[pid] = ("daemon:fixed-proxy", "本地网络代理 (fixed-proxy)")
+                continue
+            }
+            if let scriptArg = args.dropFirst().first(where: { !$0.hasPrefix("-") && !$0.contains("\n") && ($0.hasSuffix(".py") || $0.hasSuffix(".js") || $0.hasSuffix(".mjs") || $0.hasSuffix(".ts") || $0.contains("/")) }) {
+                let scriptBase = URL(fileURLWithPath: scriptArg).lastPathComponent
+                if !scriptBase.isEmpty && (proc.footprint >= 200_000_000 || proc.ppid <= 1) {
+                    let prefix = binLow.hasPrefix("python") ? "Python 任务" : "Node 任务"
+                    scriptLeaderByPid[pid] = ("script:\(pid)", "\(prefix) · \(scriptBase)")
+                }
+            }
         }
 
         for (_, proc) in rawByPid {
@@ -324,12 +353,17 @@ extension SystemMonitorEngine {
             let path = proc.path
             var resolvedBundle = resolveOutermostApp(path)
             var isHermesTree = path.contains("/.hermes/")
+            var matchedScriptGroup: (key: String, title: String)? = scriptLeaderByPid[pid]
 
-            // Walk parent PID chain (up to 6 hops) so child Node/Python/MCP workers fold into their real host app
-            if resolvedBundle == nil {
+            // Walk parent PID chain (up to 6 hops) so child ffmpeg/workers fold into their script leader or host GUI app
+            if resolvedBundle == nil && matchedScriptGroup == nil {
                 var curPpid = proc.ppid
                 var hops = 0
                 while curPpid > 1 && hops < 6, let parentProc = rawByPid[curPpid] {
+                    if let sg = scriptLeaderByPid[curPpid] {
+                        matchedScriptGroup = sg
+                        break
+                    }
                     if parentProc.path.contains("/.hermes/") { isHermesTree = true }
                     if let parentBundle = resolveOutermostApp(parentProc.path) {
                         resolvedBundle = parentBundle
@@ -344,7 +378,10 @@ extension SystemMonitorEngine {
             var bPath: String? = nil
             var defaultName: String
 
-            if let bundle = resolvedBundle {
+            if let sg = matchedScriptGroup {
+                key = sg.key
+                defaultName = sg.title
+            } else if let bundle = resolvedBundle {
                 key = bundle
                 bPath = bundle
                 defaultName = URL(fileURLWithPath: bundle).deletingPathExtension().lastPathComponent
@@ -517,6 +554,8 @@ extension SystemMonitorEngine {
         if low.contains("openmenubar") { return "菜单栏浏览器应用" }
         if low.contains("postgres") { return "本地 PostgreSQL 数据库后台服务" }
         if low.contains("redis") { return "本地 Redis 缓存后台服务" }
+        if low.contains("fixed-proxy") || low.contains("mihomo") { return "本地网络代理守护进程（关闭将影响代理联网）" }
+        if key.hasPrefix("script:") { return "独立高占用脚本与子进程任务（点击关闭仅终止该脚本，不影响其他服务）" }
         if low.hasPrefix("python") { return "Python 独立命令行或自动化脚本进程" }
         if low == "node" { return "Node.js 本地开发或 MCP 工具服务" }
         if low.contains("vtdecoder") { return "macOS 硬件视频解码加速服务（播放视频时由系统按需调用）" }

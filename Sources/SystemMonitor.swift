@@ -55,6 +55,11 @@ struct RunningAppMemoryItem: Identifiable {
     let primaryPid: pid_t
     let canTerminate: Bool
     let isProtectedDevApp: Bool
+    let cpuPercent: Double
+    let hasVisibleWindow: Bool
+    let isFrontmost: Bool
+    let isOrphanDaemon: Bool
+    let anomalyBadge: ProcessAnomalyKind?
 }
 
 final class SystemMonitorEngine: ObservableObject {
@@ -127,6 +132,7 @@ final class SystemMonitorEngine: ObservableObject {
                 self.memory = mem
                 self.hardware = hw
                 self.topApps = apps
+                MemorySentinelEngine.shared.ingestTelemetry(mem: mem, apps: apps)
             }
         }
     }
@@ -437,6 +443,9 @@ extension SystemMonitorEngine {
 
         let protectedNames: Set<String> = ["Finder", "访达", "WindowServer", "Dock", "程序坞", "loginwindow", "SystemUIServer", "ControlCenter", "控制中心", "储存空间", "内存守护", "Memory Guard"]
         let cliBadgeIcon = Self.makeModernTerminalSquircleIcon()
+        let visibleWindowPids = MemorySentinelEngine.pidsWithVisibleLayer0Windows()
+        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+        let cpuByPid = MemorySentinelEngine.shared.sampleCPUPercentByPid(pids: Array(rawByPid.keys))
 
         let topGroups = groups.sorted { $0.value.bytes > $1.value.bytes }.prefix(limit)
         return topGroups.map { (key, acc) -> RunningAppMemoryItem in
@@ -453,6 +462,16 @@ extension SystemMonitorEngine {
             let canQuit = !isSysCore && (acc.hasRegularApp || acc.isUserOwned)
             let isDev = acc.name.lowercased().contains("orca") || acc.name.contains("Antigravity")
             let role = Self.describeProcessRole(name: acc.name, key: key, bundlePath: acc.bundlePath)
+            let groupCPU = acc.pids.reduce(0.0) { $0 + (cpuByPid[$1] ?? 0.0) }
+            let hasWin = acc.pids.contains { visibleWindowPids.contains($0) }
+            let isFront = acc.pids.contains(frontPid)
+            let isOrphan = !acc.hasRegularApp && ((rawByPid[acc.primaryPid]?.ppid ?? 0) <= 1)
+            let anomaly = MemorySentinelEngine.shared.classifyQuickAnomaly(
+                name: acc.name, key: key, bundlePath: acc.bundlePath,
+                footprintBytes: acc.bytes, cpuPercent: groupCPU,
+                hasWindow: hasWin, isFrontmost: isFront,
+                isOrphan: isOrphan, canTerminate: canQuit
+            )
 
             let subs: [SubProcessItem] = acc.pids.compactMap { subPid -> SubProcessItem? in
                 guard let rp = rawByPid[subPid] else { return nil }
@@ -469,7 +488,10 @@ extension SystemMonitorEngine {
                 id: key, name: acc.name, roleSubtitle: role, bundlePath: acc.bundlePath, icon: icon,
                 footprintBytes: acc.bytes, processCount: acc.pids.count,
                 pids: acc.pids, subProcesses: subs, primaryPid: acc.primaryPid,
-                canTerminate: canQuit, isProtectedDevApp: isDev
+                canTerminate: canQuit, isProtectedDevApp: isDev,
+                cpuPercent: groupCPU, hasVisibleWindow: hasWin,
+                isFrontmost: isFront, isOrphanDaemon: isOrphan,
+                anomalyBadge: anomaly
             )
         }
     }
@@ -560,6 +582,9 @@ extension SystemMonitorEngine {
         if low == "node" { return "Node.js 本地开发或 MCP 工具服务" }
         if low.contains("vtdecoder") { return "macOS 硬件视频解码加速服务（播放视频时由系统按需调用）" }
         if low.contains("wps") { return "金山 WPS 办公文档套件" }
+        if name.contains("快捷指令") || low == "shortcuts" {
+            return "macOS 快捷指令（后台索引 AppIntents 时偶发死循环高占内存，闲置可安全关闭）"
+        }
         if low.contains("opencode") { return "OpenCode AI 编程命令行客户端" }
         if low == "windowserver" { return "macOS 图形桌面合成核心（系统必需）" }
         return bundlePath ?? "后台命令行进程"

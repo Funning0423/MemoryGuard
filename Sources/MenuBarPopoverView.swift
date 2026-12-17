@@ -154,6 +154,7 @@ final class MenuPanelHoverState: ObservableObject {
 
 struct MenuBarPopoverView: View {
     @ObservedObject var monitor = SystemMonitorEngine.shared
+    @ObservedObject var sentinel = MemorySentinelEngine.shared
     @ObservedObject var netEngine = NetworkSpeedEngine.shared
     @ObservedObject var bucketCache = StorageQuickSnapshotCache.shared
     @ObservedObject var cleanVM = SmartCleanViewModel.shared
@@ -169,20 +170,26 @@ struct MenuBarPopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 7) {
+            HStack(spacing: 5) {
                 Image(systemName: "shield.lefthalf.filled")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
                 Text("内存守护")
                     .font(.system(size: 12.5, weight: .semibold))
+                    .fixedSize()
                 Text("Memory Guard")
-                    .font(.system(size: 11, weight: .regular))
+                    .font(.system(size: 10.5, weight: .regular))
                     .foregroundStyle(.tertiary)
-                Spacer()
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
                 Text("↓ \(netEngine.formattedMenuBarShort(netEngine.downloadBytesPerSec)) · ↑ \(netEngine.formattedMenuBarShort(netEngine.uploadBytesPerSec))")
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .layoutPriority(2)
             }
             .padding(.horizontal, 3)
 
@@ -516,16 +523,32 @@ extension MenuBarPopoverView {
 
                     Divider()
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Button(action: { onOpenMainApp(.dashboard) }) {
-                            Label("查看全部进程与子进程树", systemImage: "arrow.up.right.square")
+                            Label("全部进程", systemImage: "arrow.up.right.square")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(Color.accentColor)
                         }
                         .buttonStyle(.plain)
+
+                        Button(action: {
+                            onOpenMainApp(.dashboard)
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                                MemorySentinelEngine.shared.prepareFocusShield(profile: .aiCoding)
+                            }
+                        }) {
+                            Label("专注清场", systemImage: "wand.and.stars")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 6.5)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.accentColor.opacity(0.11)))
+                        }
+                        .buttonStyle(.plain)
+
                         Spacer()
                         Button(action: { onOpenMainApp(.performance) }) {
-                            Text("启动项管理")
+                            Text("启动项")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                         }
@@ -593,6 +616,16 @@ extension MenuBarPopoverView {
                     .font(.system(size: 12.5, weight: .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+
+                if let badge = app.anomalyBadge, !isHovered {
+                    Text(badge.badgeText)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(badge.badgeColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(badge.badgeColor.opacity(0.14)))
+                        .fixedSize()
+                }
 
                 Spacer(minLength: 4)
 

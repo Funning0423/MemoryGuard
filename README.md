@@ -31,9 +31,16 @@
 - **33 KB 原生 C 微哨兵 (`disk_guard_gate`)**：平时守护系统 **0 MB 常驻内存**；通过微秒级 `statvfs("/")` 检测可用空间，高于阈值时 0.3 毫秒直接退出，不启动任何 Python 或 GUI 进程。
 - **自定义触发阈值 (`2.0 GB – 32.0 GB`)**：当磁盘可用空间跌破设定水位时，自动按运行态安全锁清理浏览器/IM/开发工具链缓存、裁剪无引用包存储，并在屏幕右上角弹出原生毛玻璃横幅提醒，全流程写入守护审计日志。
 
-### 6. 全功能空间管理套件
-- **智能清理（标准扫描 / 全盘深度扫描）**：支持 APFS 物理块真实大小核算（自动跳过 iCloud `UF_DATALESS` 云端占位文件，绝不误触发云盘下载），深度模式额外覆盖 AI 模型缓存与已卸载应用残留孤儿目录。
-- **应用彻底卸载 · 空间透镜 · 启动项管理 · 白名单保护 · 开机静默自启 · GitHub 自动更新检查**。
+### 6. 全功能空间管理套件与暴增追踪
+- **智能清理（标准扫描 / 全盘深度扫描）**：支持 APFS 物理块真实大小核算（自动跳过 iCloud `UF_DATALESS` 云端占位文件，绝不误触发云盘下载），内置三段式同心圆清理动画与文件边界原子暂停/恢复/安全提前终止。
+- **暴增追踪（Surge）与应用 5 级下钻瘦身**：追踪 24h / 3d / 7d 物理空间与运行内存突增元凶；自动关联外部虚拟机大镜像（如 `.pvm` / `.utm` / `.vdi`）并支持一键勾选瘦身子项。
+- **空间透镜 · 启动项管理 · 白名单保护 · 开机静默自启 · GitHub 自动更新检查**。
+
+### 7. 前瞻内存哨兵 · Autonomous Memory Sentinel (v2.6+)
+- **内核级异常指纹捕获与自动自愈**：零子进程（Mach `PROC_PIDTASKINFO` + WindowServer 层级检测）实时识别 **`空转泄漏`**（如 macOS `Shortcuts.app` 后台无窗 `WorkflowKit` 索引死循环）、**`无窗驻留`**、**`孤儿残骸 (PPID=1)`** 与 **`渲染器膨胀`**，支持后台被动自动拦截失控系统索引进程。
+- **保登录态「仅回收后台膨胀渲染器」**：针对后台应用膨胀的 `Renderer` / `WebContent` 子进程一键无损回收物理内存，不退出宿主主程序、不丢会话与登录态。
+- **Apple Silicon 统一内存健康指数与 Swap 磨损预警**：动态压力波形、健康评分（`0–100`）与 Swap 交换速率（`MB/分`）追踪，高频借用 SSD 交换时主动预警。
+- **专注护航清场（Focus Shield）**：内置 **AI 编程护航**、**视频/重算力护航**、**轻办公省电** 三套白盒场景策略，自动锁定核心开发环境与网络代理，一键腾出连续物理内存。
 
 ---
 
@@ -67,7 +74,12 @@ MemoryGuard/
 ├── Sources/
 │   ├── AppMain.swift                 # 应用生命周期、菜单栏图标+实时网速渲染、启动参数路由
 │   ├── MainShellView.swift           # 侧边栏导航壳层与 AI 诊断 Sheet 挂载
-│   ├── DashboardView.swift           # Bento 五卡健康总览、内存圆环与可展开父子进程排行
+│   ├── DashboardView.swift           # Bento 五卡健康总览、前瞻哨兵处方舱、动态波形与父子进程排行
+│   ├── MemorySentinelEngine.swift    # 前瞻内存哨兵：异常指纹识别、保登录态渲染器回收、专注清场与被动自愈
+│   ├── MemorySentinelViews.swift     # 统一内存健康指数波形图、异常自愈处方舱与专注护航清场面板
+│   ├── StorageSurgeView.swift        # 24h/3d/7d 磁盘与内存暴增元凶追踪
+│   ├── UninstallerDrillDown.swift    # 应用关联目录 5 级递归下钻与智能瘦身引擎
+│   ├── CleanAnimationViews.swift     # 三段式同心圆清理动画与原子暂停/提前停止控制
 │   ├── MenuBarPopoverView.swift      # 无箭头控制中心毛玻璃悬浮面板（高占用内存 + Nspm26 网速双页签）
 │   ├── AIProcessAdvisor.swift        # 进程取证脱敏、内置专家库与 OpenAI 兼容实时诊断引擎
 │   ├── NetworkMonitorEngine.swift    # Nspm26 AF_LINK 零子进程网速引擎 + 按需非阻塞进程流量采样

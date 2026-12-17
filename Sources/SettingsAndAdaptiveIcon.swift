@@ -352,6 +352,7 @@ struct SettingsView: View {
     @ObservedObject var loginMgr = LaunchAtLoginManager.shared
     @ObservedObject var updater = GitHubAutoUpdater.shared
     @ObservedObject var aiAdvisor = AIProcessAdvisor.shared
+    @ObservedObject var sentinel = MemorySentinelEngine.shared
     @StateObject private var prefsVM = GuardPreferencesViewModel()
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra: Bool = true
     @AppStorage("showDockIcon") private var showDockIcon: Bool = true
@@ -365,6 +366,7 @@ struct SettingsView: View {
                 appearanceSection
                 menuBarSection
                 autoGuardSection
+                sentinelSection
                 generalSection
                 aiSection
             }
@@ -507,6 +509,36 @@ struct SettingsView: View {
                     .controlSize(.small)
                     .fixedSize()
                     .disabled(prefsVM.isApplying)
+                }
+            }
+        }
+    }
+
+    private var sentinelSection: some View {
+        settingGroup("前瞻内存哨兵") {
+            settingRow("自动拦截无窗死循环进程", note: "如「快捷指令」后台索引卡死高占 CPU 与内存时自动安全终止") {
+                Toggle("", isOn: $sentinel.autoHealStuckSystemIndexers)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            Divider()
+            settingRow("Swap 交换区过载预警", note: "物理内存耗尽高频借用 SSD 时提醒清场，减少闪存磨损") {
+                Toggle("", isOn: $sentinel.swapAlertEnabled)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            Divider()
+            settingRow("Swap 预警阈值") {
+                HStack(spacing: 12) {
+                    Slider(value: $sentinel.swapAlertThresholdGB, in: 4.0...16.0, step: 0.5)
+                        .frame(width: 170)
+                        .disabled(!sentinel.swapAlertEnabled)
+                    Text(String(format: "≥ %.1f GB", sentinel.swapAlertThresholdGB))
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .frame(width: 64, alignment: .trailing)
                 }
             }
         }

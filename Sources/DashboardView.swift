@@ -47,12 +47,14 @@ struct MemoryRingGauge: View {
 
 struct SystemDashboardView: View {
     @ObservedObject var monitor = SystemMonitorEngine.shared
+    @ObservedObject var sentinel = MemorySentinelEngine.shared
     @ObservedObject var historyVM: HistoryViewModel
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
                 bentoHealthRow
+                SentinelPrescriptionDeckView()
                 HStack(alignment: .top, spacing: 16) {
                     memoryBreakdownCard
                         .frame(width: 286)
@@ -64,6 +66,9 @@ struct SystemDashboardView: View {
         }
         .onAppear { monitor.startMonitoring() }
         .onDisappear { monitor.stopMonitoring() }
+        .sheet(isPresented: $sentinel.showFocusSheet) {
+            FocusShieldSheetView()
+        }
         .alert(item: $monitor.appToConfirmDevQuit) { devApp in
             Alert(
                 title: Text("确认关闭「\(devApp.name)」？"),
@@ -191,6 +196,14 @@ extension SystemDashboardView {
                 legendRow(color: .secondary.opacity(0.45), label: "缓存文件 (可随时回收)", value: ByteFmt.string(monitor.memory.cachedFilesBytes))
             }
 
+            MemoryTelemetrySparklineView(
+                points: sentinel.waveHistory,
+                healthScore: sentinel.healthScore,
+                healthLabel: sentinel.healthLabel,
+                swapVelocityMBPerMin: sentinel.swapVelocityMBPerMin,
+                swapUsedBytes: monitor.memory.swapUsedBytes
+            )
+
             Divider()
 
             HStack(spacing: 10) {
@@ -271,6 +284,37 @@ extension SystemDashboardView {
                         Text(app.name)
                             .font(.system(size: 12.5, weight: .medium))
                             .lineLimit(1)
+                        if let badge = app.anomalyBadge {
+                            Text(badge.badgeText)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(badge.badgeColor)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(badge.badgeColor.opacity(0.14)))
+                                .fixedSize()
+                        }
+                        if app.cpuPercent >= 18.0 {
+                            let hot = app.cpuPercent >= 65.0
+                            Text("CPU \(Int(round(app.cpuPercent)))%")
+                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(hot ? Color.red : .orange)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill((hot ? Color.red : Color.orange).opacity(0.13)))
+                                .fixedSize()
+                        }
+                        let ramDelta = monitor.ramDeltaBytes(for: app)
+                        if ramDelta >= 104_857_600 {
+                            Text("↑+\(ByteFmt.compact(ramDelta))")
+                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.orange.opacity(0.12)))
+                                .fixedSize()
+                        }
                         if expandable {
                             HStack(spacing: 3) {
                                 Text("\(app.processCount) 进程")
@@ -282,6 +326,7 @@ extension SystemDashboardView {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1.5)
                             .background(Capsule().fill(isExpanded ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)))
+                            .fixedSize()
                         }
                     }
                     Text(app.roleSubtitle)

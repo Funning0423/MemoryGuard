@@ -461,6 +461,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if sampleMemory || ringTickCounter % 6 == 1 {
             sharedHistoryVM.triggerAutoGuardCheckIfNeeded()
         }
+        if !isBannerOnlyProcess && ringTickCounter % 12 == 2 {
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                MemorySentinelEngine.shared.evaluatePassiveBackgroundWatchdog { title, subtitle, isAlert in
+                    DispatchQueue.main.async {
+                        guard let self = self else { return }
+                        self.bannerController.show(
+                            title: title,
+                            subtitle: subtitle,
+                            isAlert: isAlert,
+                            onOpenHistory: { [weak self] in
+                                self?.showMainWindow(initialTab: .dashboard)
+                            },
+                            onDismissOnly: {}
+                        )
+                    }
+                }
+            }
+        }
         if let btn = statusItem?.button, (sampleMemory || ringTickCounter % 6 == 1) {
             let mem = SystemMonitorEngine.readMemory()
             cachedRingRatio = mem.totalBytes > 0 ? (1.0 - Double(mem.availableBytes) / Double(mem.totalBytes)) : 0.55

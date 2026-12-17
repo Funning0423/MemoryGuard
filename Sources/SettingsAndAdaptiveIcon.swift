@@ -515,32 +515,74 @@ struct SettingsView: View {
     }
 
     private var sentinelSection: some View {
-        settingGroup("前瞻内存哨兵") {
+        settingGroup("前瞻内存哨兵与遥测授权") {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text("本地内存与进程行为遥测")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(sentinel.telemetryConsentGranted ? "已勾选同意" : "未授权关闭")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(sentinel.telemetryConsentGranted ? Color.green : .secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            Capsule().fill(
+                                sentinel.telemetryConsentGranted
+                                    ? Color.green.opacity(0.13)
+                                    : Color.primary.opacity(0.06)
+                            )
+                        )
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { sentinel.telemetryConsentGranted },
+                        set: { sentinel.setTelemetryConsentFromSettings($0) }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                }
+
+                ProminentConsentCheckbox(
+                    isChecked: sentinel.telemetryConsentGranted,
+                    title: "我同意开启本地内存、进程行为与 Swap 遥测采样",
+                    subtitle: "100% 纯本机内核计算，0 字节联网上传；取消勾选后立即停止采样并清空内存波形数据",
+                    compact: true,
+                    onToggle: { sentinel.setTelemetryConsentFromSettings(!sentinel.telemetryConsentGranted) }
+                )
+            }
+            .padding(.vertical, 2)
+
+            Divider()
             settingRow("自动拦截无窗死循环进程", note: "如「快捷指令」后台索引卡死高占 CPU 与内存时自动安全终止") {
                 Toggle("", isOn: $sentinel.autoHealStuckSystemIndexers)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
+                    .disabled(!sentinel.telemetryConsentGranted)
             }
+            .opacity(sentinel.telemetryConsentGranted ? 1.0 : 0.55)
             Divider()
             settingRow("Swap 交换区过载预警", note: "物理内存耗尽高频借用 SSD 时提醒清场，减少闪存磨损") {
                 Toggle("", isOn: $sentinel.swapAlertEnabled)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
+                    .disabled(!sentinel.telemetryConsentGranted)
             }
+            .opacity(sentinel.telemetryConsentGranted ? 1.0 : 0.55)
             Divider()
             settingRow("Swap 预警阈值") {
                 HStack(spacing: 12) {
                     Slider(value: $sentinel.swapAlertThresholdGB, in: 4.0...16.0, step: 0.5)
                         .frame(width: 170)
-                        .disabled(!sentinel.swapAlertEnabled)
+                        .disabled(!sentinel.telemetryConsentGranted || !sentinel.swapAlertEnabled)
                     Text(String(format: "≥ %.1f GB", sentinel.swapAlertThresholdGB))
                         .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                         .monospacedDigit()
                         .frame(width: 64, alignment: .trailing)
                 }
             }
+            .opacity(sentinel.telemetryConsentGranted ? 1.0 : 0.55)
         }
     }
 }

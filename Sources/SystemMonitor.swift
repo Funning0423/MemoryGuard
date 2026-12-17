@@ -443,9 +443,10 @@ extension SystemMonitorEngine {
 
         let protectedNames: Set<String> = ["Finder", "访达", "WindowServer", "Dock", "程序坞", "loginwindow", "SystemUIServer", "ControlCenter", "控制中心", "储存空间", "内存守护", "Memory Guard"]
         let cliBadgeIcon = Self.makeModernTerminalSquircleIcon()
-        let visibleWindowPids = MemorySentinelEngine.pidsWithVisibleLayer0Windows()
-        let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
-        let cpuByPid = MemorySentinelEngine.shared.sampleCPUPercentByPid(pids: Array(rawByPid.keys))
+        let telemetryEnabled = MemorySentinelEngine.shared.telemetryConsentGranted
+        let visibleWindowPids: Set<pid_t> = telemetryEnabled ? MemorySentinelEngine.pidsWithVisibleLayer0Windows() : []
+        let frontPid: pid_t = telemetryEnabled ? (NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1) : -1
+        let cpuByPid: [pid_t: Double] = telemetryEnabled ? MemorySentinelEngine.shared.sampleCPUPercentByPid(pids: Array(rawByPid.keys)) : [:]
 
         let topGroups = groups.sorted { $0.value.bytes > $1.value.bytes }.prefix(limit)
         return topGroups.map { (key, acc) -> RunningAppMemoryItem in
@@ -462,16 +463,16 @@ extension SystemMonitorEngine {
             let canQuit = !isSysCore && (acc.hasRegularApp || acc.isUserOwned)
             let isDev = acc.name.lowercased().contains("orca") || acc.name.contains("Antigravity")
             let role = Self.describeProcessRole(name: acc.name, key: key, bundlePath: acc.bundlePath)
-            let groupCPU = acc.pids.reduce(0.0) { $0 + (cpuByPid[$1] ?? 0.0) }
-            let hasWin = acc.pids.contains { visibleWindowPids.contains($0) }
-            let isFront = acc.pids.contains(frontPid)
-            let isOrphan = !acc.hasRegularApp && ((rawByPid[acc.primaryPid]?.ppid ?? 0) <= 1)
-            let anomaly = MemorySentinelEngine.shared.classifyQuickAnomaly(
+            let groupCPU = telemetryEnabled ? acc.pids.reduce(0.0) { $0 + (cpuByPid[$1] ?? 0.0) } : 0.0
+            let hasWin = telemetryEnabled ? acc.pids.contains { visibleWindowPids.contains($0) } : true
+            let isFront = telemetryEnabled ? acc.pids.contains(frontPid) : false
+            let isOrphan = telemetryEnabled ? (!acc.hasRegularApp && ((rawByPid[acc.primaryPid]?.ppid ?? 0) <= 1)) : false
+            let anomaly: ProcessAnomalyKind? = telemetryEnabled ? MemorySentinelEngine.shared.classifyQuickAnomaly(
                 name: acc.name, key: key, bundlePath: acc.bundlePath,
                 footprintBytes: acc.bytes, cpuPercent: groupCPU,
                 hasWindow: hasWin, isFrontmost: isFront,
                 isOrphan: isOrphan, canTerminate: canQuit
-            )
+            ) : nil
 
             let subs: [SubProcessItem] = acc.pids.compactMap { subPid -> SubProcessItem? in
                 guard let rp = rawByPid[subPid] else { return nil }

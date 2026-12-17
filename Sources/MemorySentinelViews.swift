@@ -1,7 +1,53 @@
 import AppKit
 import SwiftUI
 
+struct ProminentConsentCheckbox: View {
+    let isChecked: Bool
+    let title: String
+    var subtitle: String? = nil
+    var compact: Bool = false
+    let onToggle: () -> Void
+
+    var body: some View {
+        Button(action: onToggle) {
+            HStack(alignment: subtitle == nil ? .center : .top, spacing: compact ? 7 : 10) {
+                Image(systemName: isChecked ? "checkmark.square.fill" : "square")
+                    .font(.system(size: compact ? 15 : 18, weight: .semibold))
+                    .foregroundStyle(isChecked ? Color.accentColor : Color.secondary)
+                    .padding(.top, subtitle == nil ? 0 : 1)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: compact ? 11.5 : 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let sub = subtitle {
+                        Text(sub)
+                            .font(.system(size: compact ? 10 : 11))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, compact ? 9 : 12)
+            .padding(.vertical, compact ? 7 : 10)
+            .background(
+                RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                    .fill(isChecked ? Color.accentColor.opacity(0.11) : Color.primary.opacity(0.045))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous)
+                    .strokeBorder(isChecked ? Color.accentColor.opacity(0.65) : Color.primary.opacity(0.14), lineWidth: isChecked ? 1.2 : 0.8)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: compact ? 8 : 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 struct MemoryTelemetrySparklineView: View {
+    @ObservedObject var sentinel = MemorySentinelEngine.shared
     let points: [MemoryWavePoint]
     let healthScore: Int
     let healthLabel: String
@@ -16,6 +62,34 @@ struct MemoryTelemetrySparklineView: View {
     }
 
     var body: some View {
+        if !sentinel.telemetryConsentGranted {
+            HStack(spacing: 8) {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("本地内存遥测未开启")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("勾选授权后显示健康波形与 Swap 增速")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("去勾选") {
+                    sentinel.draftConsentChecked = false
+                    sentinel.showTelemetryConsentSheet = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.03)))
+        } else {
+            activeSparklineBody
+        }
+    }
+
+    private var activeSparklineBody: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 HStack(spacing: 5) {
@@ -116,6 +190,65 @@ struct SentinelPrescriptionDeckView: View {
     @ObservedObject var sentinel = MemorySentinelEngine.shared
 
     var body: some View {
+        if !sentinel.telemetryConsentGranted {
+            unconsentedDeckBody
+        } else {
+            consentedDeckBody
+        }
+    }
+
+    private var unconsentedDeckBody: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.14))
+                        .frame(width: 28, height: 28)
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text("前瞻内存哨兵 · 需勾选同意本地遥测授权")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("仅在本机采样进程 CPU 空转率、无窗驻留与 Swap 趋势（100% 纯本地运算，0 字节联网上传），随时可在偏好设置关闭")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("详细说明…") {
+                    sentinel.showTelemetryConsentSheet = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            HStack(spacing: 10) {
+                ProminentConsentCheckbox(
+                    isChecked: sentinel.draftConsentChecked,
+                    title: "我已了解并勾选同意开启本地内存与进程行为遥测（与偏好设置实时同步）",
+                    compact: true,
+                    onToggle: { sentinel.draftConsentChecked.toggle() }
+                )
+
+                Button("同意并启用哨兵") {
+                    sentinel.confirmTelemetryOnboarding(granted: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .disabled(!sentinel.draftConsentChecked)
+                .fixedSize()
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.accentColor.opacity(0.04)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 1.0)
+        )
+    }
+
+    private var consentedDeckBody: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 HStack(spacing: 7) {
@@ -352,5 +485,99 @@ struct FocusShieldSheetView: View {
         }
         .padding(20)
         .frame(width: 580)
+    }
+}
+
+
+struct TelemetryConsentOnboardingSheet: View {
+    @ObservedObject var sentinel = MemorySentinelEngine.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.14))
+                        .frame(width: 44, height: 44)
+                    Image(systemName: "lock.shield.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("本地遥测与隐私授权 · Local Telemetry Consent")
+                        .font(.system(size: 16, weight: .semibold))
+                    Text("首次启用「前瞻内存哨兵」前，请确认并勾选本地行为遥测授权")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 11) {
+                disclosureItem(
+                    icon: "waveform.path.ecg",
+                    color: .blue,
+                    title: "本地采样内容",
+                    detail: "采样本机进程 CPU 空转时间片、窗口可视状态与 Swap 交换速率，用于自动识别死循环泄漏（如「快捷指令」后台索引卡死）、无窗驻留与渲染器膨胀。"
+                )
+                disclosureItem(
+                    icon: "checkmark.shield.fill",
+                    color: .green,
+                    title: "100% 纯本机计算 · 0 字节联网上传",
+                    detail: "内存守护不含任何远端统计或埋点服务器，所有遥测数据仅在当前 Mac 内存中即时计算，绝不外发。"
+                )
+                disclosureItem(
+                    icon: "gearshape.fill",
+                    color: .orange,
+                    title: "与「偏好设置」开关实时同步",
+                    detail: "您可随时在「偏好设置 → 前瞻内存哨兵与遥测隐私」中取消勾选；关闭后立即停止采样并清空内存波形缓存。"
+                )
+            }
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.primary.opacity(0.03)))
+
+            ProminentConsentCheckbox(
+                isChecked: sentinel.draftConsentChecked,
+                title: "我已阅读并同意开启本地内存与进程行为遥测采样",
+                subtitle: "勾选后方可点击下方「同意并开启遥测守护」按钮；未勾选时仅运行基础清理模式",
+                onToggle: { sentinel.draftConsentChecked.toggle() }
+            )
+
+            HStack {
+                Button("暂不开启（仅基础模式）") {
+                    sentinel.confirmTelemetryOnboarding(granted: false)
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Spacer()
+
+                Button("同意并开启遥测守护") {
+                    sentinel.confirmTelemetryOnboarding(granted: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!sentinel.draftConsentChecked)
+            }
+        }
+        .padding(22)
+        .frame(width: 520)
+    }
+
+    private func disclosureItem(icon: String, color: Color, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 20)
+                .padding(.top, 1.5)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(detail)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }

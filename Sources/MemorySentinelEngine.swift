@@ -95,6 +95,25 @@ final class MemorySentinelEngine: ObservableObject {
     @Published var focusCandidates: [FocusCandidateItem] = []
     @Published var checkedFocusIds: Set<String> = []
 
+    @Published var hasCompletedTelemetryOnboarding: Bool = UserDefaults.standard.bool(forKey: "mg_telemetry_onboarding_done") {
+        didSet { UserDefaults.standard.set(hasCompletedTelemetryOnboarding, forKey: "mg_telemetry_onboarding_done") }
+    }
+    @Published var telemetryConsentGranted: Bool = UserDefaults.standard.bool(forKey: "mg_telemetry_consent_granted") {
+        didSet {
+            UserDefaults.standard.set(telemetryConsentGranted, forKey: "mg_telemetry_consent_granted")
+            if !telemetryConsentGranted {
+                purgeTelemetryBuffers()
+            } else {
+                if !hasCompletedTelemetryOnboarding {
+                    hasCompletedTelemetryOnboarding = true
+                }
+                SystemMonitorEngine.shared.refreshAll()
+            }
+        }
+    }
+    @Published var showTelemetryConsentSheet: Bool = false
+    @Published var draftConsentChecked: Bool = false
+
     @Published var autoHealStuckSystemIndexers: Bool = UserDefaults.standard.object(forKey: "mg_auto_heal_stuck_indexers") as? Bool ?? true {
         didSet { UserDefaults.standard.set(autoHealStuckSystemIndexers, forKey: "mg_auto_heal_stuck_indexers") }
     }
@@ -122,6 +141,35 @@ final class MemorySentinelEngine: ObservableObject {
     private static let protectedDaemonKeys: Set<String> = [
         "daemon:hermes", "daemon:fixed-proxy"
     ]
+
+    func purgeTelemetryBuffers() {
+        waveHistory.removeAll()
+        anomalies.removeAll()
+        swapVelocityMBPerMin = 0
+        shortcutsHighSpinStrikes = 0
+        cpuLock.lock()
+        prevProcCPUNs.removeAll()
+        cpuLock.unlock()
+    }
+
+    func presentFirstUseConsentIfNeeded() {
+        guard !hasCompletedTelemetryOnboarding, !showTelemetryConsentSheet else { return }
+        draftConsentChecked = telemetryConsentGranted
+        showTelemetryConsentSheet = true
+    }
+
+    func confirmTelemetryOnboarding(granted: Bool) {
+        hasCompletedTelemetryOnboarding = true
+        draftConsentChecked = granted
+        telemetryConsentGranted = granted
+        showTelemetryConsentSheet = false
+    }
+
+    func setTelemetryConsentFromSettings(_ granted: Bool) {
+        hasCompletedTelemetryOnboarding = true
+        draftConsentChecked = granted
+        telemetryConsentGranted = granted
+    }
 
     /// Computes live per-PID CPU percentage using Mach `PROC_PIDTASKINFO` nanosecond deltas (0 subprocess overhead).
     func sampleCPUPercentByPid(pids: [pid_t]) -> [pid_t: Double] {
@@ -209,6 +257,7 @@ final class MemorySentinelEngine: ObservableObject {
     }
 
     func ingestTelemetry(mem: MemorySnapshot, apps: [RunningAppMemoryItem]) {
+        guard telemetryConsentGranted else { return }
         let now = Date().timeIntervalSince1970
         if waveHistory.last == nil || (now - (waveHistory.last?.timestamp ?? 0)) >= 2.5 {
             waveHistory.append(MemoryWavePoint(
@@ -390,6 +439,7 @@ final class MemorySentinelEngine: ObservableObject {
 
     /// Lightweight passive background check (piggybacks on existing 36s status-bar tick; 0 extra timers).
     func evaluatePassiveBackgroundWatchdog(onBanner: @escaping (_ title: String, _ subtitle: String, _ isAlert: Bool) -> Void) {
+        guard telemetryConsentGranted else { return }
         let now = Date().timeIntervalSince1970
 
         // 1. Auto-heal known macOS Shortcuts.app headless WorkflowKit/ToolKit indexing infinite spin-leak!

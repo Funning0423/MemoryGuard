@@ -51,6 +51,7 @@ struct MainStorageSuiteView: View {
     @ObservedObject var iconTheme = AppIconThemeManager.shared
     @ObservedObject var advisor = AIProcessAdvisor.shared
     @ObservedObject var cleanVM = SmartCleanViewModel.shared
+    @ObservedObject var sentinel = MemorySentinelEngine.shared
     @AppStorage("showMenuBarExtra") private var showMenuBarExtra: Bool = true
     @AppStorage("showDockIcon") private var showDockIcon: Bool = true
 
@@ -70,6 +71,14 @@ struct MainStorageSuiteView: View {
                 onOpenAISettings: { nav.selectedTab = .settings },
                 onClose: { advisor.activeReport = nil }
             )
+        }
+        .sheet(isPresented: $sentinel.showTelemetryConsentSheet) {
+            TelemetryConsentOnboardingSheet()
+        }
+        .onAppear {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                sentinel.presentFirstUseConsentIfNeeded()
+            }
         }
     }
 

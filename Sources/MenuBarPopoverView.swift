@@ -450,6 +450,10 @@ extension MenuBarPopoverView {
                     networkSpeedListView
                 } else {
                     VStack(spacing: 2) {
+                        if !sentinel.hasCompletedTelemetryOnboarding {
+                            menuFirstUseTelemetryCard
+                                .padding(.bottom, 4)
+                        }
                         ForEach(Array(monitor.topApps.prefix(6))) { app in
                             appRow(app)
                         }
@@ -563,6 +567,82 @@ extension MenuBarPopoverView {
             .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.62)))
             .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
         }
+    }
+
+    private var menuFirstUseTelemetryCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: "lock.shield.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("首次启用 · 本地遥测授权")
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer()
+                Text("纯本机 · 0上传")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            ProminentConsentCheckbox(
+                isChecked: sentinel.draftConsentChecked,
+                title: "勾选同意开启本地内存与进程行为遥测",
+                subtitle: "识别死循环与无窗驻留，可随时在偏好设置关闭",
+                compact: true,
+                onToggle: { sentinel.draftConsentChecked.toggle() }
+            )
+
+            HStack(spacing: 6) {
+                Button(action: { sentinel.confirmTelemetryOnboarding(granted: false) }) {
+                    Text("暂不开启")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+
+                Button(action: {
+                    onOpenMainApp(.dashboard)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        sentinel.showTelemetryConsentSheet = true
+                    }
+                }) {
+                    Text("说明…")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Button(action: { sentinel.confirmTelemetryOnboarding(granted: true) }) {
+                    Text("同意启用")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(sentinel.draftConsentChecked ? Color.white : Color.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3.5)
+                        .background(
+                            Capsule().fill(
+                                sentinel.draftConsentChecked
+                                    ? Color.accentColor
+                                    : Color.primary.opacity(0.08)
+                            )
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(!sentinel.draftConsentChecked)
+            }
+        }
+        .padding(8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.accentColor.opacity(0.06))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.32), lineWidth: 0.8)
+        )
     }
 
     private func memLegendDot(color: Color, label: String, val: String) -> some View {

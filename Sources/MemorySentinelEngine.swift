@@ -12,10 +12,10 @@ enum ProcessAnomalyKind: String, Equatable {
 
     var badgeText: String {
         switch self {
-        case .cpuSpinLeak: return "空转泄漏"
-        case .headlessZombie: return "无窗驻留"
-        case .orphanWorker: return "孤儿残骸"
-        case .rendererBloat: return "渲染器膨胀"
+        case .cpuSpinLeak: return L("空转泄漏", "Spin Leak")
+        case .headlessZombie: return L("无窗驻留", "Headless Idle")
+        case .orphanWorker: return L("孤儿残骸", "Orphan Worker")
+        case .rendererBloat: return L("渲染器膨胀", "Renderer Bloat")
         }
     }
 
@@ -56,20 +56,23 @@ enum FocusShieldProfile: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .aiCoding: return "AI 编程护航"
-        case .mediaRender: return "视频/重算力护航"
-        case .lightOffice: return "轻办公省电"
+        case .aiCoding: return L("AI 编程护航", "AI Coding")
+        case .mediaRender: return L("视频/重算力护航", "Media & Render")
+        case .lightOffice: return L("轻办公省电", "Light Office")
         }
     }
 
     var subtitle: String {
         switch self {
         case .aiCoding:
-            return "锁定保护 Orca、Antigravity、Codex、Hermes 与代理，清理闲置娱乐/无窗应用与后台膨胀渲染器"
+            return L("锁定保护 Orca、Antigravity、Codex、Hermes 与代理，清理闲置娱乐/无窗应用与后台膨胀渲染器",
+                     "Protects Orca, Antigravity, Codex, Hermes & proxy while closing headless idle apps and bloated renderers")
         case .mediaRender:
-            return "锁定保护 Python/FFmpeg 渲染管线、当前终端与代理，最大化腾出连续物理内存防止 Swap 爆盘"
+            return L("锁定保护 Python/FFmpeg 渲染管线、当前终端与代理，最大化腾出连续物理内存防止 Swap 爆盘",
+                     "Protects Python/FFmpeg pipelines, terminals & proxy to maximize contiguous RAM and prevent swap thrashing")
         case .lightOffice:
-            return "保留企业微信、微信、浏览器与基础办公套件，回收闲置重型工具与后台空转进程"
+            return L("保留企业微信、微信、浏览器与基础办公套件，回收闲置重型工具与后台空转进程",
+                     "Keeps WeCom, WeChat, browsers & office suites while reclaiming idle heavy developer tools")
         }
     }
 }
@@ -86,9 +89,16 @@ final class MemorySentinelEngine: ObservableObject {
     @Published var waveHistory: [MemoryWavePoint] = []
     @Published var anomalies: [ProcessAnomalyItem] = []
     @Published var healthScore: Int = 92
-    @Published var healthLabel: String = "健康流畅"
     @Published var swapVelocityMBPerMin: Int = 0
     @Published var sentinelActionNote: String? = nil
+    @Published var showConfirmHealAllAlert: Bool = false
+
+    var healthLabel: String {
+        if healthScore >= 80 { return L("健康充沛", "Healthy") }
+        if healthScore >= 58 { return L("轻度压缩", "Compressed") }
+        if healthScore >= 38 { return L("交换承压", "Swap Active") }
+        return L("高危过载 · 磨损 SSD", "Overloaded · SSD Wear")
+    }
 
     @Published var showFocusSheet: Bool = false
     @Published var selectedFocusProfile: FocusShieldProfile = .aiCoding
@@ -128,6 +138,7 @@ final class MemorySentinelEngine: ObservableObject {
     }
 
     private let cpuLock = NSLock()
+    private let watchdogLock = NSLock()
     private var prevProcCPUNs: [pid_t: (ns: UInt64, ts: TimeInterval)] = [:]
     private var shortcutsHighSpinStrikes: Int = 0
     private var lastWatchdogAlertAt: TimeInterval = 0
@@ -290,15 +301,6 @@ final class MemorySentinelEngine: ObservableObject {
         score -= min(15.0, compRatio * 36.0)
         let clampedScore = min(99, max(12, Int(round(score))))
         healthScore = clampedScore
-        if clampedScore >= 80 {
-            healthLabel = "健康充沛"
-        } else if clampedScore >= 58 {
-            healthLabel = "轻度压缩"
-        } else if clampedScore >= 38 {
-            healthLabel = "交换承压"
-        } else {
-            healthLabel = "高危过载 · 磨损 SSD"
-        }
 
         // Build actionable anomaly prescriptions
         var detected: [ProcessAnomalyItem] = []
@@ -307,25 +309,29 @@ final class MemorySentinelEngine: ObservableObject {
                 let reasonText: String
                 switch kind {
                 case .cpuSpinLeak:
-                    reasonText = "后台无窗口持续高负载（CPU \(Int(round(app.cpuPercent)))%），疑似索引或线程死循环泄漏"
+                    reasonText = L("后台无窗口持续高负载（CPU \(Int(round(app.cpuPercent)))%），疑似索引或线程死循环泄漏",
+                                   "Headless high CPU spin (\(Int(round(app.cpuPercent)))% CPU, 0 windows) — likely stuck indexer loop")
                 case .headlessZombie:
-                    reasonText = "当前无任何打开窗口，仍在后台静默驻留 \(ByteFmt.compact(app.footprintBytes)) 物理内存"
+                    reasonText = L("当前无任何打开窗口，仍在后台静默驻留 \(ByteFmt.compact(app.footprintBytes)) 物理内存",
+                                   "No open windows, silently holding \(ByteFmt.compact(app.footprintBytes)) physical RAM in background")
                 case .orphanWorker:
-                    reasonText = "父终端或任务已退出的孤儿后台进程（PPID=1），可安全回收"
+                    reasonText = L("父终端或任务已退出的孤儿后台进程（PPID=1），可安全回收",
+                                   "Detached orphan worker whose parent terminal exited (PPID=1)")
                 case .rendererBloat:
-                    reasonText = "后台闲置渲染子进程膨胀"
+                    reasonText = L("后台闲置渲染子进程膨胀", "Bloated background web renderer subprocesses")
                 }
                 detected.append(ProcessAnomalyItem(
                     app: app, kind: kind, reason: reasonText,
                     reclaimableBytes: app.footprintBytes, isRendererOnlyRecycle: false
                 ))
             } else if !app.isFrontmost && !app.isProtectedDevApp && app.canTerminate {
-                let rendererSubs = app.subProcesses.filter { !$0.isMainProcess && ($0.title.contains("Renderer") || $0.title.contains("WebContent")) }
+                let rendererSubs = app.subProcesses.filter { !$0.isMainProcess && $0.isWebRenderer }
                 let rendererBytes = rendererSubs.reduce(Int64(0)) { $0 + $1.footprintBytes }
                 if rendererBytes >= 943_718_400 {
                     detected.append(ProcessAnomalyItem(
                         app: app, kind: .rendererBloat,
-                        reason: "后台网页/小程序渲染子进程膨胀（共 \(rendererSubs.count) 个渲染器占 \(ByteFmt.compact(rendererBytes))），可仅回收渲染器而不退出主程序",
+                        reason: L("后台网页/小程序渲染子进程膨胀（共 \(rendererSubs.count) 个渲染器占 \(ByteFmt.compact(rendererBytes))），可仅回收渲染器而不退出主程序",
+                                  "\(rendererSubs.count) background web renderers occupying \(ByteFmt.compact(rendererBytes)); recyclable without quitting main app"),
                         reclaimableBytes: rendererBytes, isRendererOnlyRecycle: true
                     ))
                 }
@@ -336,19 +342,31 @@ final class MemorySentinelEngine: ObservableObject {
 
     func healAnomaly(_ item: ProcessAnomalyItem) {
         if item.isRendererOnlyRecycle {
-            let targets = item.app.subProcesses.filter { !$0.isMainProcess && ($0.title.contains("Renderer") || $0.title.contains("WebContent")) }
+            let targets = item.app.subProcesses.filter { !$0.isMainProcess && $0.isWebRenderer }
             var freedEst: Int64 = 0
             for sub in targets where sub.canTerminate {
-                kill(sub.pid, SIGTERM)
-                freedEst += sub.footprintBytes
+                if SafeProcessKiller.sendSignal(SIGTERM, to: sub.pid, expectedStartSec: sub.startSec) {
+                    freedEst += sub.footprintBytes
+                }
             }
-            sentinelActionNote = "已无损回收「\(item.app.name)」的 \(targets.count) 个后台网页渲染子进程（预计释放 \(ByteFmt.compact(freedEst))，主程序与登录态保留）"
+            sentinelActionNote = L("已无损回收「\(item.app.name)」的 \(targets.count) 个后台渲染子进程（预计释放 \(ByteFmt.compact(freedEst))，主程序与登录态保留）",
+                                   "Recycled \(targets.count) background renderers in \(item.app.name) (~\(ByteFmt.compact(freedEst)) freed, session preserved)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 SystemMonitorEngine.shared.refreshAll()
             }
         } else {
-            SystemMonitorEngine.shared.quitApp(item.app, force: item.kind == .cpuSpinLeak)
-            sentinelActionNote = "已定点终止异常进程「\(item.app.name)」（释放约 \(ByteFmt.compact(item.reclaimableBytes))）"
+            SystemMonitorEngine.shared.quitApp(item.app, force: false)
+            sentinelActionNote = L("已定点关闭异常进程「\(item.app.name)」（释放约 \(ByteFmt.compact(item.reclaimableBytes))）",
+                                   "Closed anomalous process \(item.app.name) (~\(ByteFmt.compact(item.reclaimableBytes)) freed)")
+        }
+    }
+
+    func requestHealAllAnomalies() {
+        let hasFullQuit = anomalies.contains { !$0.isRendererOnlyRecycle }
+        if hasFullQuit {
+            showConfirmHealAllAlert = true
+        } else {
+            healAllAnomalies()
         }
     }
 
@@ -359,13 +377,16 @@ final class MemorySentinelEngine: ObservableObject {
         for item in current {
             totalEst += item.reclaimableBytes
             if item.isRendererOnlyRecycle {
-                let targets = item.app.subProcesses.filter { !$0.isMainProcess && ($0.title.contains("Renderer") || $0.title.contains("WebContent")) }
-                for sub in targets where sub.canTerminate { kill(sub.pid, SIGTERM) }
+                let targets = item.app.subProcesses.filter { !$0.isMainProcess && $0.isWebRenderer }
+                for sub in targets where sub.canTerminate {
+                    SafeProcessKiller.sendSignal(SIGTERM, to: sub.pid, expectedStartSec: sub.startSec)
+                }
             } else {
-                SystemMonitorEngine.shared.quitApp(item.app, force: item.kind == .cpuSpinLeak)
+                SystemMonitorEngine.shared.quitApp(item.app, force: false)
             }
         }
-        sentinelActionNote = "已一键自愈 \(current.count) 项异常内存占用（预计回收 \(ByteFmt.compact(totalEst)) 物理内存）"
+        sentinelActionNote = L("已一键自愈 \(current.count) 项异常内存占用（预计回收 \(ByteFmt.compact(totalEst)) 物理内存）",
+                               "Healed \(current.count) memory anomalies (~\(ByteFmt.compact(totalEst)) physical RAM reclaimed)")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
             SystemMonitorEngine.shared.refreshAll()
         }
@@ -391,14 +412,14 @@ final class MemorySentinelEngine: ObservableObject {
                     continue
                 }
                 let isOptional = !app.hasVisibleWindow || ["抖音", "腾讯视频", "音乐", "music", "快捷指令", "shortcuts", "豆包", "doubao", "grok", "ego", "openmenubar", "mumu"].contains(where: { low.contains($0) })
-                candidates.append(FocusCandidateItem(app: app, reason: !app.hasVisibleWindow ? "后台无窗口驻留" : "非核心开发辅助应用"))
+                candidates.append(FocusCandidateItem(app: app, reason: !app.hasVisibleWindow ? L("后台无窗口驻留", "Headless background process") : L("非核心开发辅助应用", "Optional non-dev background app")))
                 if isOptional { autoChecked.insert(app.id) }
 
             case .mediaRender:
                 if app.id.hasPrefix("script:") || low.contains("ffmpeg") || low.contains("antigravity") || low.contains("orca") || low.contains("terminal") {
                     continue
                 }
-                candidates.append(FocusCandidateItem(app: app, reason: "暂停后台常驻以释放连续物理内存防 Swap"))
+                candidates.append(FocusCandidateItem(app: app, reason: L("暂停后台常驻以释放连续物理内存防 Swap", "Free contiguous RAM to prevent swap thrashing")))
                 if !low.contains("微信") && !low.contains("wechat") {
                     autoChecked.insert(app.id)
                 }
@@ -407,7 +428,7 @@ final class MemorySentinelEngine: ObservableObject {
                 if low.contains("企业微信") || low == "微信" || low == "wechat" || low.contains("wps") || low.contains("safari") || low.contains("alimail") {
                     continue
                 }
-                candidates.append(FocusCandidateItem(app: app, reason: "非基础办公套件，回收以降低发热与功耗"))
+                candidates.append(FocusCandidateItem(app: app, reason: L("非基础办公套件，回收以降低发热与功耗", "Non-essential background tool — close to save battery & heat")))
                 if !app.isProtectedDevApp { autoChecked.insert(app.id) }
             }
         }
@@ -433,27 +454,38 @@ final class MemorySentinelEngine: ObservableObject {
         SystemMonitorEngine.shared.reclaimInactiveMemory()
         showFocusSheet = false
         if !chosen.isEmpty {
-            sentinelActionNote = "已启用「\(selectedFocusProfile.title)」：安全关闭 \(chosen.count) 款后台应用，释放约 \(ByteFmt.string(total)) 内存"
+            sentinelActionNote = L("已启用「\(selectedFocusProfile.title)」：安全关闭 \(chosen.count) 款后台应用，释放约 \(ByteFmt.string(total)) 内存",
+                                   "Activated \(selectedFocusProfile.title): Closed \(chosen.count) background apps (~\(ByteFmt.string(total)) freed)")
         }
     }
 
     /// Lightweight passive background check (piggybacks on existing 36s status-bar tick; 0 extra timers).
     func evaluatePassiveBackgroundWatchdog(onBanner: @escaping (_ title: String, _ subtitle: String, _ isAlert: Bool) -> Void) {
-        guard telemetryConsentGranted else { return }
+        let consent = UserDefaults.standard.bool(forKey: "mg_telemetry_consent_granted")
+        guard consent else { return }
+        let autoHeal = (UserDefaults.standard.object(forKey: "mg_auto_heal_stuck_indexers") as? Bool) ?? true
+        let swapOn = (UserDefaults.standard.object(forKey: "mg_swap_alert_enabled") as? Bool) ?? true
+        let rawTh = UserDefaults.standard.double(forKey: "mg_swap_alert_gb")
+        let swapThGB = rawTh >= 4.0 ? rawTh : 10.0
+
+        watchdogLock.lock()
+        defer { watchdogLock.unlock() }
         let now = Date().timeIntervalSince1970
 
-        // 1. Auto-heal known macOS Shortcuts.app headless WorkflowKit/ToolKit indexing infinite spin-leak!
-        if autoHealStuckSystemIndexers {
+        if autoHeal {
             let apps = SystemMonitorEngine.readTopMemoryApps(limit: 16)
             if let sc = apps.first(where: { $0.bundlePath == "/System/Applications/Shortcuts.app" }) {
                 if !sc.hasVisibleWindow && !sc.isFrontmost && sc.cpuPercent >= 70.0 && sc.footprintBytes >= 838_860_800 {
                     shortcutsHighSpinStrikes += 1
                     if shortcutsHighSpinStrikes >= 2 {
                         shortcutsHighSpinStrikes = 0
-                        for p in sc.pids { kill(p, SIGTERM) }
+                        for sub in sc.subProcesses {
+                            SafeProcessKiller.sendSignal(SIGTERM, to: sub.pid, expectedStartSec: sub.startSec)
+                        }
                         onBanner(
-                            "内存守护 · 已自动拦截失控进程",
-                            "「快捷指令」后台无窗空转（占 \(ByteFmt.compact(sc.footprintBytes)) · CPU \(Int(round(sc.cpuPercent)))%），已安全终止",
+                            L("内存守护 · 已自动拦截失控进程", "Memory Guard · Runaway Process Stopped"),
+                            L("「快捷指令」后台无窗空转（占 \(ByteFmt.compact(sc.footprintBytes)) · CPU \(Int(round(sc.cpuPercent)))%），已安全终止",
+                              "Headless Shortcuts indexer spin-leak (\(ByteFmt.compact(sc.footprintBytes)) · \(Int(round(sc.cpuPercent)))% CPU) safely terminated"),
                             false
                         )
                         return
@@ -466,15 +498,16 @@ final class MemorySentinelEngine: ObservableObject {
             }
         }
 
-        // 2. Swap Thrashing Alert (30-min cooldown)
-        if swapAlertEnabled && (now - lastWatchdogAlertAt >= 1800) {
+        if swapOn && (now - lastWatchdogAlertAt >= 1800) {
             let mem = SystemMonitorEngine.readMemory()
-            let thBytes = Int64(swapAlertThresholdGB * 1_073_741_824.0)
+            let thBytes = Int64(swapThGB * 1_073_741_824.0)
             if mem.swapUsedBytes >= thBytes {
                 lastWatchdogAlertAt = now
                 onBanner(
-                    "内存交换区过载预警 · Swap \(ByteFmt.compact(mem.swapUsedBytes))",
-                    "物理内存不足正高频读写 SSD，点击打开「专注护航」或清理异常进程",
+                    L("内存交换区过载预警 · Swap \(ByteFmt.compact(mem.swapUsedBytes))",
+                      "High Swap Pressure · Swap \(ByteFmt.compact(mem.swapUsedBytes))"),
+                    L("物理内存不足正高频读写 SSD，点击打开「专注护航」或清理异常进程",
+                      "macOS is paging heavily to SSD — click to open Focus Shield or clean anomalies"),
                     true
                 )
             }

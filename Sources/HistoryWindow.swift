@@ -7,6 +7,12 @@ final class HistoryViewModel: ObservableObject {
     @Published var records: [AuditRecord] = []
     @Published var selectedId: String? = nil
     @Published var isRunningClean: Bool = false
+    private var lastAutoTriggerAttemptAt: TimeInterval = 0
+
+    private static var safeSystemFirstPath: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:\(home)/.local/bin:\(home)/.cargo/bin"
+    }
 
     var selectedRecord: AuditRecord? {
         if let sid = selectedId, let found = records.first(where: { $0.id == sid }) {
@@ -32,16 +38,20 @@ final class HistoryViewModel: ObservableObject {
 
     func updateAutoGuard(enabled: Bool, thresholdGB: Double) {
         let script = CleanerScriptLocator.scriptPath
+        let langArg = AppLanguageManager.shared.effectiveLangCode
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
             if enabled {
-                proc.arguments = [script, "guard", "install", "--threshold-gb", String(format: "%.1f", thresholdGB), "--recover-gb", String(format: "%.1f", thresholdGB + 0.5)]
+                proc.arguments = [script, "--lang", langArg, "guard", "install", "--threshold-gb", String(format: "%.1f", thresholdGB), "--recover-gb", String(format: "%.1f", thresholdGB + 0.5)]
             } else {
-                proc.arguments = [script, "guard", "pause"]
+                proc.arguments = [script, "--lang", langArg, "guard", "pause"]
             }
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
+            var env = ProcessInfo.processInfo.environment
+            env["PATH"] = Self.safeSystemFirstPath
+            proc.environment = env
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
             try? proc.run()
             proc.waitUntilExit()
             DispatchQueue.main.async { self?.reload() }
@@ -56,16 +66,16 @@ final class HistoryViewModel: ObservableObject {
         guard !isRunningClean else { return }
         isRunningClean = true
         let script = CleanerScriptLocator.scriptPath
+        let langArg = AppLanguageManager.shared.effectiveLangCode
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            proc.arguments = [script, "quick-clean", "--min-mb", "10"]
+            proc.arguments = [script, "--lang", langArg, "quick-clean", "--min-mb", "10"]
             var env = ProcessInfo.processInfo.environment
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            env["PATH"] = "\(home)/.local/bin:\(home)/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            env["PATH"] = Self.safeSystemFirstPath
             proc.environment = env
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
             try? proc.run()
             proc.waitUntilExit()
             DispatchQueue.main.async {
@@ -77,24 +87,27 @@ final class HistoryViewModel: ObservableObject {
 
     func triggerAutoGuardCheckIfNeeded() {
         guard !isRunningClean && !SmartCleanViewModel.shared.isInFlightSession else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - lastAutoTriggerAttemptAt >= 120.0 else { return }
         let curDisk = DiskOverview.current()
         let curCfg = GuardSummaryConfig.load()
         disk = curDisk
         guardCfg = curCfg
         guard curCfg.shouldTriggerImmediately(availableBytes: curDisk.availableBytes) else { return }
 
+        lastAutoTriggerAttemptAt = now
         isRunningClean = true
         let script = CleanerScriptLocator.scriptPath
+        let langArg = AppLanguageManager.shared.effectiveLangCode
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            proc.arguments = [script, "guard", "check"]
+            proc.arguments = [script, "--lang", langArg, "guard", "check"]
             var env = ProcessInfo.processInfo.environment
-            let home = FileManager.default.homeDirectoryForCurrentUser.path
-            env["PATH"] = "\(home)/.local/bin:\(home)/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+            env["PATH"] = Self.safeSystemFirstPath
             proc.environment = env
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
             try? proc.run()
             proc.waitUntilExit()
             DispatchQueue.main.async {
@@ -107,14 +120,19 @@ final class HistoryViewModel: ObservableObject {
     func resetGuardCooldownAndCheckNow() {
         guard !isRunningClean else { return }
         isRunningClean = true
+        lastAutoTriggerAttemptAt = Date().timeIntervalSince1970
         let script = CleanerScriptLocator.scriptPath
+        let langArg = AppLanguageManager.shared.effectiveLangCode
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             for subcmd in ["reset", "check"] {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-                proc.arguments = [script, "guard", subcmd]
-                proc.standardOutput = Pipe()
-                proc.standardError = Pipe()
+                proc.arguments = [script, "--lang", langArg, "guard", subcmd]
+                var env = ProcessInfo.processInfo.environment
+                env["PATH"] = Self.safeSystemFirstPath
+                proc.environment = env
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
                 try? proc.run()
                 proc.waitUntilExit()
             }
@@ -127,6 +145,7 @@ final class HistoryViewModel: ObservableObject {
 }
 
 struct StorageHistoryView: View {
+    @ObservedObject private var lang = AppLanguageManager.shared
     @ObservedObject var vm: HistoryViewModel
     private let driveIcon: NSImage = {
         let img = NSWorkspace.shared.icon(forFile: "/")
@@ -163,17 +182,17 @@ struct StorageHistoryView: View {
                         Text("Macintosh HD")
                             .font(.system(size: 15, weight: .semibold))
                         Menu {
-                            Button(vm.guardCfg.enabled ? "暂停自动守护" : "恢复自动守护") {
+                            Button(vm.guardCfg.enabled ? L("暂停自动守护", "Pause Auto-Guard") : L("恢复自动守护", "Resume Auto-Guard")) {
                                 vm.updateAutoGuard(enabled: !vm.guardCfg.enabled, thresholdGB: vm.guardCfg.thresholdGB)
                             }
                             if vm.guardCfg.isCircuitOpen || vm.guardCfg.cooldownRemainingMin > 0 {
-                                Button("解除冷却休眠并立即检测") {
+                                Button(L("解除冷却休眠并立即检测", "Reset Cooldown & Check Now")) {
                                     vm.resetGuardCooldownAndCheckNow()
                                 }
                             }
                             Divider()
                             ForEach([5.0, 6.0, 8.0, 10.0, 12.0], id: \.self) { gb in
-                                Button(String(format: "触发水位：< %.0f GB%@", gb, abs(vm.guardCfg.thresholdGB - gb) < 0.2 ? " ✓" : "")) {
+                                Button(String(format: L("触发水位：< %.0f GB%@", "Threshold: < %.0f GB%@"), gb, abs(vm.guardCfg.thresholdGB - gb) < 0.2 ? " ✓" : "")) {
                                     vm.updateAutoGuard(enabled: true, thresholdGB: gb)
                                 }
                             }
@@ -183,10 +202,10 @@ struct StorageHistoryView: View {
                                     .fill(!vm.guardCfg.enabled ? Color.secondary : (vm.guardCfg.isCircuitOpen ? Color.orange : Color.green))
                                     .frame(width: 6.5, height: 6.5)
                                 Text(!vm.guardCfg.enabled
-                                     ? "自动守护已暂停"
+                                     ? L("自动守护已暂停", "Auto-Guard Paused")
                                      : (vm.guardCfg.isCircuitOpen
-                                        ? "无可清缓存 · 休眠 \(vm.guardCfg.circuitRemainingMin)m"
-                                        : String(format: "自动守护 < %.1f GB", vm.guardCfg.thresholdGB)))
+                                        ? L("无可清缓存 · 休眠 \(vm.guardCfg.circuitRemainingMin)m", "No cleanable cache ·Snoozed \(vm.guardCfg.circuitRemainingMin)m")
+                                        : String(format: L("自动守护 < %.1f GB", "Auto-Guard < %.1f GB"), vm.guardCfg.thresholdGB)))
                                     .font(.system(size: 11, weight: .medium))
                             }
                         }
@@ -196,7 +215,8 @@ struct StorageHistoryView: View {
                         .padding(.vertical, 2.5)
                         .background(Capsule().fill(Color.primary.opacity(0.05)))
                         Spacer()
-                        Text("可用 \(ByteFmt.string(vm.disk.availableBytes)) / 共 \(ByteFmt.string(vm.disk.totalBytes))")
+                        Text(L("可用 \(ByteFmt.string(vm.disk.availableBytes)) / 共 \(ByteFmt.string(vm.disk.totalBytes))",
+                               "\(ByteFmt.string(vm.disk.availableBytes)) free of \(ByteFmt.string(vm.disk.totalBytes))"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
                     }
@@ -218,22 +238,24 @@ struct StorageHistoryView: View {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 12, weight: .medium))
                     }
-                    .help("自定义自动清理触发阈值与巡检策略")
+                    .help(L("自定义自动清理触发阈值与巡检策略", "Configure Auto-Guard threshold & policy"))
+                    .accessibilityLabel(L("守护设置", "Guard Settings"))
 
                     Button(action: { vm.reload() }) {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 12, weight: .medium))
                     }
-                    .help("刷新磁盘状态与清理记录")
+                    .help(L("刷新磁盘状态与清理记录", "Refresh disk status & cleanup log"))
+                    .accessibilityLabel(L("刷新", "Refresh"))
 
                     Button(action: { vm.runQuickCleanNow() }) {
                         HStack(spacing: 5) {
                             if vm.isRunningClean {
                                 ProgressView().controlSize(.small)
-                                Text("正在清理…")
+                                Text(L("正在清理…", "Cleaning…"))
                             } else {
                                 Image(systemName: "sparkles")
-                                Text("立即清理")
+                                Text(L("立即清理", "Quick Clean"))
                             }
                         }
                         .font(.system(size: 12, weight: .medium))
@@ -252,11 +274,11 @@ struct StorageHistoryView: View {
     private var sidebarList: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("清理记录")
+                Text(L("清理记录", "Cleanup Log"))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("累计释放 \(ByteFmt.string(vm.totalFreedBytes))")
+                Text(L("累计释放 \(ByteFmt.string(vm.totalFreedBytes))", "Total Freed \(ByteFmt.string(vm.totalFreedBytes))"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.tertiary)
             }

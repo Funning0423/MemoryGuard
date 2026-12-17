@@ -22,10 +22,9 @@
 - **菜单栏实时网速**：融合 Nspm26 网速监控能力，基于 `SCDynamicStore` 主网卡自动追踪与 `getifaddrs` (`AF_LINK`) 内核链路层计数器，**0 子进程、接近 0% CPU 开销**实时显示 `↓ 下载 / ↑ 上传`（支持单行与上下双行紧凑排版）。
 - **按需进程流量排行**：展开顶部菜单栏面板切换至 `实时网速 · Nspm26` 页签时，才按需触发非阻塞进程流量采样与本次累计流量统计，平时绝不后台空跑 `nettop`。
 
-### 4. 亮色 / 暗色双主题自适应图标 (`Adaptive Light & Dark Icons`)
-- 采用与 Orca 同源的外观自适应机制：监听 macOS `AppleInterfaceThemeChangedNotification`，在系统切换浅色/深色模式时**自动同步切换程序坞（Dock）与访达（`/Applications`）应用图标**：
-  - **亮色模式**：极简白瓷底座 + 冰晶蓝宝石液态琉璃盾牌
-  - **暗色模式**：深空阳极氧化黑钛底座 + 烟熏蓝宝石液态琉璃盾牌
+### 4. 原生中英双语实时切换与亮/暗自适应图标 (`True Bilingual UI & Adaptive Icons`)
+- **中英双语界面 (`跟随系统 / 简体中文 / English`)**：默认自动检测并匹配 macOS 系统语言，支持在「偏好设置」内一键免重启热切换全界面、菜单栏、悬浮窗、通知横幅与历史审计日志语言。
+- **亮色 / 暗色自适应程序坞图标**：监听 macOS 外观主题变化在内存中无损切换程序坞（Dock）浅色白瓷 / 深色黑钛液态琉璃盾牌图标，保持 `.app` 代码签名完整性。
 
 ### 5. 零驻留低空间自动清理守护 (`Zero-Resident < X GB Auto-Guard`)
 - **33 KB 原生 C 微哨兵 (`disk_guard_gate`)**：平时守护系统 **0 MB 常驻内存**；通过微秒级 `statvfs("/")` 检测可用空间，高于阈值时 0.3 毫秒直接退出，不启动任何 Python 或 GUI 进程。
@@ -41,6 +40,10 @@
 - **保登录态「仅回收后台膨胀渲染器」**：针对后台应用膨胀的 `Renderer` / `WebContent` 子进程一键无损回收物理内存，不退出宿主主程序、不丢会话与登录态。
 - **Apple Silicon 统一内存健康指数与 Swap 磨损预警**：动态压力波形、健康评分（`0–100`）与 Swap 交换速率（`MB/分`）追踪，高频借用 SSD 交换时主动预警。
 - **专注护航清场（Focus Shield）**：内置 **AI 编程护航**、**视频/重算力护航**、**轻办公省电** 三套白盒场景策略，自动锁定核心开发环境与网络代理，一键腾出连续物理内存。
+
+### 8. Apple HIG 验收规范与红队级安全加固 (v2.7+)
+- **Apple macOS 原生体验**：完整原生主菜单栏（`⌘,`、`⌘W`、`⌘M`、`⌘H`、`⌘Q`）、菜单栏图标右键快捷菜单、VoiceOver 无障碍标签、减弱动态效果（Reduce Motion）适配、破坏性操作二次确认与多显示器/刘海屏安全边界钳制。
+- **纵深安全防护**：API 密钥移入 macOS Keychain（自动迁移并擦除旧版明文配置）、`PROC_PIDTBSDINFO` 启动时间戳防 PID 复用误杀、符号链接/跨 UID 逃逸硬拦截、命名管道（FIFO）防阻塞预检、本地通知 HMAC 等时令牌鉴权与 `ENOSPC` 零空间原子落盘保护。
 
 ---
 
@@ -72,8 +75,9 @@ open "/Applications/内存守护.app"
 ```text
 MemoryGuard/
 ├── Sources/
-│   ├── AppMain.swift                 # 应用生命周期、菜单栏图标+实时网速渲染、启动参数路由
-│   ├── MainShellView.swift           # 侧边栏导航壳层与 AI 诊断 Sheet 挂载
+│   ├── AppMain.swift                 # 应用生命周期、原生菜单栏体系、托盘图标+实时网速渲染与 IPC 鉴权
+│   ├── Localization.swift            # 中英双语热切换引擎、Keychain 凭证库、安全进程信号器与零重扫翻译器
+│   ├── MainShellView.swift           # 侧边栏导航壳层、无障碍焦点与 AI 诊断 Sheet 挂载
 │   ├── DashboardView.swift           # Bento 五卡健康总览、前瞻哨兵处方舱、动态波形与父子进程排行
 │   ├── MemorySentinelEngine.swift    # 前瞻内存哨兵：异常指纹识别、保登录态渲染器回收、专注清场与被动自愈
 │   ├── MemorySentinelViews.swift     # 统一内存健康指数波形图、异常自愈处方舱与专注护航清场面板

@@ -15,30 +15,50 @@ struct MemorySnapshot {
     let pressurePercent: Int
 
     var pressureLevelText: String {
-        if pressurePercent >= 70 { return "偏高 · 建议关闭重型应用" }
-        if pressurePercent >= 50 { return "中等 · 正在使用压缩与交换内存" }
-        return "正常 · Mac 可流畅处理更多任务"
+        if pressurePercent >= 70 { return L("偏高 · 建议关闭重型应用", "High · Close heavy background apps") }
+        if pressurePercent >= 50 { return L("中等 · 正在使用压缩与交换内存", "Moderate · Using compressed memory & swap") }
+        return L("正常 · Mac 可流畅处理更多任务", "Normal · Mac has ample headroom")
     }
 }
 
 struct HardwareSnapshot {
     let cpuLoadPercent: Int
     let coreCount: Int
-    let thermalText: String
+    let thermalCode: Int
     let batteryPercent: Int
-    let batteryStateText: String
+    let batteryCode: Int
     let hasBattery: Bool
     let netUpBytesPerSec: Int64
     let netDownBytesPerSec: Int64
+
+    var thermalText: String {
+        switch thermalCode {
+        case 1: return L("轻度温热", "Fair")
+        case 2: return L("温度偏高", "Serious")
+        case 3: return L("高温降频", "Throttling")
+        default: return L("温控正常", "Nominal")
+        }
+    }
+
+    var batteryStateText: String {
+        switch batteryCode {
+        case 1: return L("已充满", "Charged")
+        case 2: return L("正在充电", "Charging")
+        case 3: return L("使用电池", "On Battery")
+        default: return L("电源供电", "AC Power")
+        }
+    }
 }
 
 struct SubProcessItem: Identifiable {
     var id: pid_t { pid }
     let pid: pid_t
+    let startSec: UInt64
     let title: String
     let detail: String
     let footprintBytes: Int64
     let isMainProcess: Bool
+    let isWebRenderer: Bool
     let canTerminate: Bool
 }
 
@@ -68,7 +88,7 @@ final class SystemMonitorEngine: ObservableObject {
     @Published var memory: MemorySnapshot = SystemMonitorEngine.readMemory()
     @Published var hardware: HardwareSnapshot = HardwareSnapshot(
         cpuLoadPercent: 8, coreCount: ProcessInfo.processInfo.activeProcessorCount,
-        thermalText: "正常", batteryPercent: 100, batteryStateText: "电源供电",
+        thermalCode: 0, batteryPercent: 100, batteryCode: 0,
         hasBattery: true, netUpBytesPerSec: 0, netDownBytesPerSec: 0
     )
     @Published var topApps: [RunningAppMemoryItem] = []
@@ -80,6 +100,7 @@ final class SystemMonitorEngine: ObservableObject {
     @Published var isReclaimingMemory: Bool = false
     @Published var lastMemoryActionNote: String? = nil
 
+    private let samplerQueue = DispatchQueue(label: "com.funning0423.memory-guard.sampler", qos: .userInitiated)
     private var timer: Timer?
     private var activeSubscribers: Int = 0
     private var prevCPUTicks: (used: UInt64, total: UInt64)? = nil
@@ -118,7 +139,7 @@ final class SystemMonitorEngine: ObservableObject {
     }
 
     func refreshAll() {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        samplerQueue.async { [weak self] in
             guard let self = self else { return }
             let mem = Self.readMemory()
             let hw = self.readHardware()
@@ -197,17 +218,17 @@ extension SystemMonitorEngine {
             prevCPUTicks = (used, total)
         }
 
-        let thermal: String
+        let thermalCode: Int
         switch ProcessInfo.processInfo.thermalState {
-        case .nominal: thermal = "温控正常"
-        case .fair: thermal = "轻度温热"
-        case .serious: thermal = "温度偏高"
-        case .critical: thermal = "高温降频"
-        @unknown default: thermal = "温控正常"
+        case .nominal: thermalCode = 0
+        case .fair: thermalCode = 1
+        case .serious: thermalCode = 2
+        case .critical: thermalCode = 3
+        @unknown default: thermalCode = 0
         }
 
         var batPct = 100
-        var batText = "交流电源"
+        var batCode = 0
         var hasBat = false
         if let blob = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
            let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef],
@@ -218,10 +239,10 @@ extension SystemMonitorEngine {
             let charged = desc[kIOPSIsChargedKey as String] as? Bool ?? false
             let charging = desc[kIOPSIsChargingKey as String] as? Bool ?? false
             let src = desc[kIOPSPowerSourceStateKey as String] as? String ?? ""
-            if charged { batText = "已充满" }
-            else if charging { batText = "正在充电" }
-            else if src.contains("Battery") { batText = "使用电池" }
-            else { batText = "电源供电" }
+            if charged { batCode = 1 }
+            else if charging { batCode = 2 }
+            else if src.contains("Battery") { batCode = 3 }
+            else { batCode = 0 }
         }
 
         var rx: UInt64 = 0
@@ -252,7 +273,7 @@ extension SystemMonitorEngine {
 
         return HardwareSnapshot(
             cpuLoadPercent: cpuPct, coreCount: ProcessInfo.processInfo.activeProcessorCount,
-            thermalText: thermal, batteryPercent: batPct, batteryStateText: batText,
+            thermalCode: thermalCode, batteryPercent: batPct, batteryCode: batCode,
             hasBattery: hasBat, netUpBytesPerSec: upRate, netDownBytesPerSec: downRate
         )
     }
@@ -280,6 +301,7 @@ extension SystemMonitorEngine {
         struct RawProc {
             let pid: pid_t
             let ppid: pid_t
+            let startSec: UInt64
             let path: String
             let footprint: Int64
             let isMine: Bool
@@ -291,7 +313,7 @@ extension SystemMonitorEngine {
 
         for i in 0..<max(0, count) {
             let pid = pids[i]
-            if pid <= 0 || pid == myPid { continue }
+            if pid <= 1 || pid == myPid { continue }
             var pathBuf = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
             guard proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count)) > 0 else { continue }
             let path = String(cString: pathBuf)
@@ -315,7 +337,8 @@ extension SystemMonitorEngine {
             let hasBsd = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsdInfo, Int32(MemoryLayout<proc_bsdinfo>.size)) == MemoryLayout<proc_bsdinfo>.size
             let isMine = hasBsd && bsdInfo.pbi_uid == myUid
             let ppid = hasBsd ? pid_t(bsdInfo.pbi_ppid) : 0
-            rawByPid[pid] = RawProc(pid: pid, ppid: ppid, path: path, footprint: footprint, isMine: isMine)
+            let startSec = hasBsd ? bsdInfo.pbi_start_tvsec : 0
+            rawByPid[pid] = RawProc(pid: pid, ppid: ppid, startSec: startSec, path: path, footprint: footprint, isMine: isMine)
         }
 
         func resolveOutermostApp(_ p: String) -> String? {
@@ -335,20 +358,20 @@ extension SystemMonitorEngine {
         for (pid, proc) in rawByPid where resolveOutermostApp(proc.path) == nil && !proc.path.contains("/.hermes/") {
             let binLow = URL(fileURLWithPath: proc.path).lastPathComponent.lowercased()
             if binLow == "mihomo" || proc.path.contains("fixed-proxy") {
-                scriptLeaderByPid[pid] = ("daemon:fixed-proxy", "本地网络代理 (fixed-proxy)")
+                scriptLeaderByPid[pid] = ("daemon:fixed-proxy", L("本地网络代理 (fixed-proxy)", "Local Network Proxy (fixed-proxy)"))
                 continue
             }
             guard binLow.hasPrefix("python") || binLow == "node" || binLow == "bun" || binLow == "bun.exe" else { continue }
             let args = Self.readProcArgs(pid: pid)
             let joined = args.joined(separator: " ")
             if joined.contains("fixed-proxy") || joined.contains("mihomo") {
-                scriptLeaderByPid[pid] = ("daemon:fixed-proxy", "本地网络代理 (fixed-proxy)")
+                scriptLeaderByPid[pid] = ("daemon:fixed-proxy", L("本地网络代理 (fixed-proxy)", "Local Network Proxy (fixed-proxy)"))
                 continue
             }
             if let scriptArg = args.dropFirst().first(where: { !$0.hasPrefix("-") && !$0.contains("\n") && ($0.hasSuffix(".py") || $0.hasSuffix(".js") || $0.hasSuffix(".mjs") || $0.hasSuffix(".ts") || $0.contains("/")) }) {
                 let scriptBase = URL(fileURLWithPath: scriptArg).lastPathComponent
                 if !scriptBase.isEmpty && (proc.footprint >= 200_000_000 || proc.ppid <= 1) {
-                    let prefix = binLow.hasPrefix("python") ? "Python 任务" : "Node 任务"
+                    let prefix = binLow.hasPrefix("python") ? L("Python 任务", "Python Task") : L("Node 任务", "Node Task")
                     scriptLeaderByPid[pid] = ("script:\(pid)", "\(prefix) · \(scriptBase)")
                 }
             }
@@ -392,19 +415,31 @@ extension SystemMonitorEngine {
                 bPath = bundle
                 defaultName = URL(fileURLWithPath: bundle).deletingPathExtension().lastPathComponent
                 if bundle.contains("/node_modules/electron/") && defaultName == "Electron" {
-                    defaultName = "Electron (开发)"
+                    defaultName = L("Electron (开发)", "Electron (Dev)")
                 }
             } else if isHermesTree {
                 key = "daemon:hermes"
-                defaultName = "Hermes AI 服务"
+                defaultName = L("Hermes AI 服务", "Hermes AI Service")
             } else if let loc = runningByPid[pid]?.localizedName, !loc.isEmpty {
                 let cleaned = Self.cleanProcessDisplayName(loc)
-                key = "named:\(cleaned)"
+                let isWebKitProc = path.contains("/WebKit.framework/")
+                key = isWebKitProc ? "webkit:\(cleaned)" : "named:\(cleaned):\(pid)"
                 defaultName = cleaned
             } else {
-                let base = URL(fileURLWithPath: path).lastPathComponent
-                key = "cli:\(base)"
-                defaultName = base
+                // Group only by verified non-launchd root CLI ancestor so unrelated python/node/ssh processes never share one kill button!
+                var rootCliPid = pid
+                var curP = proc.ppid
+                var steps = 0
+                while curP > 1 && steps < 5, let pInfo = rawByPid[curP], pInfo.isMine == proc.isMine {
+                    let pBase = URL(fileURLWithPath: pInfo.path).lastPathComponent
+                    if pBase == "zsh" || pBase == "bash" || pBase == "fish" || pBase == "tmux" || pBase == "sshd" { break }
+                    rootCliPid = curP
+                    curP = pInfo.ppid
+                    steps += 1
+                }
+                let rootBase = URL(fileURLWithPath: rawByPid[rootCliPid]?.path ?? path).lastPathComponent
+                key = "cli:\(rootBase):\(rootCliPid)"
+                defaultName = rootBase
             }
 
             var acc = groups[key] ?? GroupAcc(name: defaultName, bundlePath: bPath, icon: nil, bytes: 0, pids: [], primaryPid: pid, hasRegularApp: false, isUserOwned: proc.isMine)
@@ -415,7 +450,7 @@ extension SystemMonitorEngine {
                 if !acc.hasRegularApp || nsApp.activationPolicy == .regular {
                     if let loc = nsApp.localizedName, !loc.isEmpty {
                         let cleaned = Self.cleanProcessDisplayName(loc)
-                        acc.name = (bPath?.contains("/node_modules/electron/") == true && cleaned == "Electron") ? "Electron (开发)" : cleaned
+                        acc.name = (bPath?.contains("/node_modules/electron/") == true && cleaned == "Electron") ? L("Electron (开发)", "Electron (Dev)") : cleaned
                     }
                     if let ic = nsApp.icon, !Self.isGenericDocumentOrExecIcon(bPath: bPath, path: path) {
                         acc.icon = ic
@@ -427,10 +462,12 @@ extension SystemMonitorEngine {
             groups[key] = acc
         }
 
-        // Merge hosted WebKit content processes (e.g. “企业微信”网页内容 -> 企业微信) into parent app
+        // Merge genuine hosted WebKit content processes (verified inside WebKit.framework) into parent app
         var mergedKeys: [String] = []
-        for (key, acc) in groups {
-            if let ownerName = Self.extractHostedWebContentOwner(acc.name),
+        for (key, acc) in groups where key.hasPrefix("webkit:") {
+            let allGenuineWebKit = acc.pids.allSatisfy { rawByPid[$0]?.path.contains("/WebKit.framework/") == true }
+            if allGenuineWebKit,
+               let ownerName = Self.extractHostedWebContentOwner(acc.name),
                let targetKey = groups.first(where: { $0.key != key && $0.value.name.lowercased() == ownerName.lowercased() })?.key,
                var parent = groups[targetKey] {
                 parent.bytes += acc.bytes
@@ -460,7 +497,8 @@ extension SystemMonitorEngine {
             }
             let isAppleSysXPC = acc.name.hasSuffix("XPCService") || (acc.bundlePath?.hasPrefix("/System/Library/") == true)
             let isSysCore = protectedNames.contains(acc.name) || isAppleSysXPC
-            let canQuit = !isSysCore && (acc.hasRegularApp || acc.isUserOwned)
+            let allMine = !acc.pids.isEmpty && acc.pids.allSatisfy { rawByPid[$0]?.isMine == true }
+            let canQuit = !isSysCore && (acc.hasRegularApp || allMine)
             let isDev = acc.name.lowercased().contains("orca") || acc.name.contains("Antigravity")
             let role = Self.describeProcessRole(name: acc.name, key: key, bundlePath: acc.bundlePath)
             let groupCPU = telemetryEnabled ? acc.pids.reduce(0.0) { $0 + (cpuByPid[$1] ?? 0.0) } : 0.0
@@ -477,10 +515,11 @@ extension SystemMonitorEngine {
             let subs: [SubProcessItem] = acc.pids.compactMap { subPid -> SubProcessItem? in
                 guard let rp = rawByPid[subPid] else { return nil }
                 let isMain = (subPid == acc.primaryPid && acc.hasRegularApp)
-                let (stitle, sdetail) = Self.describeSubProcess(pid: subPid, path: rp.path, isMain: isMain)
+                let (stitle, sdetail, isWebRend) = Self.describeSubProcess(pid: subPid, path: rp.path, isMain: isMain)
                 return SubProcessItem(
-                    pid: subPid, title: stitle, detail: sdetail,
+                    pid: subPid, startSec: rp.startSec, title: stitle, detail: sdetail,
                     footprintBytes: rp.footprint, isMainProcess: isMain,
+                    isWebRenderer: isWebRend,
                     canTerminate: rp.isMine && !isSysCore
                 )
             }.sorted { $0.footprintBytes > $1.footprintBytes }
@@ -522,73 +561,100 @@ extension SystemMonitorEngine {
         return args
     }
 
-    private static func describeSubProcess(pid: pid_t, path: String, isMain: Bool) -> (String, String) {
+    private static func describeSubProcess(pid: pid_t, path: String, isMain: Bool) -> (String, String, Bool) {
         let binName = URL(fileURLWithPath: path).lastPathComponent
-        if isMain { return ("应用主进程 · Main", "PID \(pid) · 关闭此进程将退出整个应用") }
-        if path.contains("WebKit.WebContent") { return ("网页内容进程 · WebContent", "PID \(pid) · 内置网页标签渲染") }
-        if path.contains("WebKit.Networking") { return ("网页网络进程 · Networking", "PID \(pid) · 内置网络请求处理") }
-        if path.contains("WebKit.GPU") { return ("网页图形进程 · WebKit GPU", "PID \(pid) · 网页媒体与硬件加速") }
+        if isMain {
+            return (L("应用主进程", "Main Application Process"), L("PID \(pid) · 关闭此进程将退出整个应用", "PID \(pid) · Closing exits the entire app"), false)
+        }
+        if path.contains("WebKit.WebContent") {
+            return (L("网页内容渲染进程 (WebContent)", "WebKit Content Renderer"), L("PID \(pid) · 内置网页标签渲染", "PID \(pid) · Embedded web tab rendering"), true)
+        }
+        if path.contains("WebKit.Networking") {
+            return (L("网页网络进程 (Networking)", "WebKit Networking"), L("PID \(pid) · 内置网络请求处理", "PID \(pid) · Embedded web network I/O"), false)
+        }
+        if path.contains("WebKit.GPU") {
+            return (L("网页图形进程 (WebKit GPU)", "WebKit GPU Process"), L("PID \(pid) · 网页媒体与硬件加速", "PID \(pid) · Web media & GPU acceleration"), false)
+        }
 
         let args = readProcArgs(pid: pid)
         let joined = args.prefix(8).joined(separator: " ")
-        if joined.contains("--type=renderer") { return ("页面渲染子进程 · Renderer", "PID \(pid) · 独立窗口/页面视图渲染") }
-        if joined.contains("--type=gpu-process") { return ("图形渲染子进程 · GPU", "PID \(pid) · 硬件加速与纹理合成") }
-        if joined.contains("network.mojom.NetworkService") { return ("网络通信子进程 · Network", "PID \(pid) · 应用网络传输服务") }
-        if joined.contains("storage.mojom.StorageService") { return ("本地存储子进程 · Storage", "PID \(pid) · IndexedDB / 缓存存储服务") }
-        if joined.contains("audio.mojom.AudioService") { return ("音频播放子进程 · Audio", "PID \(pid) · 媒体音频输出服务") }
-        if binName.contains("crashpad") { return ("崩溃守护进程 · Crashpad", "PID \(pid) · 异常日志收集") }
-        if binName.contains("language_server") { return ("代码分析引擎 · Language Server", "PID \(pid) · 智能补全与语法索引") }
-        if joined.contains("feishu-mcp") { return ("feishu-mcp · 飞书 MCP 服务", "PID \(pid) · 飞书文档与消息接口进程") }
-        if joined.contains("feishu-user-plugin") { return ("feishu-user-plugin · 飞书用户插件", "PID \(pid) · 飞书用户态扩展进程") }
-        if joined.contains("wecom_gateway_healer") { return ("wecom_gateway_healer · 企微守护", "PID \(pid) · 企微网关连接巡检脚本") }
+        if joined.contains("--type=renderer") {
+            return (L("页面渲染子进程 (Renderer)", "Page Renderer Subprocess"), L("PID \(pid) · 独立窗口/页面视图渲染", "PID \(pid) · Isolated window/page view renderer"), true)
+        }
+        if joined.contains("--type=gpu-process") {
+            return (L("图形渲染子进程 (GPU)", "GPU Acceleration Process"), L("PID \(pid) · 硬件加速与纹理合成", "PID \(pid) · Hardware compositing & textures"), false)
+        }
+        if joined.contains("network.mojom.NetworkService") {
+            return (L("网络通信子进程 (Network)", "Network Service Process"), L("PID \(pid) · 应用网络传输服务", "PID \(pid) · App network transport service"), false)
+        }
+        if joined.contains("storage.mojom.StorageService") {
+            return (L("本地存储子进程 (Storage)", "Storage Service Process"), L("PID \(pid) · IndexedDB / 缓存存储服务", "PID \(pid) · IndexedDB & local cache storage"), false)
+        }
+        if joined.contains("audio.mojom.AudioService") {
+            return (L("音频播放子进程 (Audio)", "Audio Service Process"), L("PID \(pid) · 媒体音频输出服务", "PID \(pid) · Media audio playback service"), false)
+        }
+        if binName.contains("crashpad") {
+            return (L("崩溃守护进程 (Crashpad)", "Crash Reporter (Crashpad)"), L("PID \(pid) · 异常日志收集", "PID \(pid) · Crash dump collector"), false)
+        }
+        if binName.contains("language_server") {
+            return (L("代码分析引擎 (Language Server)", "Code Intelligence (Language Server)"), L("PID \(pid) · 智能补全与语法索引", "PID \(pid) · Autocomplete & syntax indexing"), false)
+        }
+        if joined.contains("feishu-mcp") {
+            return (L("feishu-mcp · 飞书 MCP 服务", "feishu-mcp · Feishu MCP Server"), L("PID \(pid) · 飞书文档与消息接口进程", "PID \(pid) · Feishu docs & messaging MCP"), false)
+        }
+        if joined.contains("feishu-user-plugin") {
+            return (L("feishu-user-plugin · 飞书用户插件", "feishu-user-plugin · Feishu Extension"), L("PID \(pid) · 飞书用户态扩展进程", "PID \(pid) · Feishu user-space plugin"), false)
+        }
+        if joined.contains("wecom_gateway_healer") {
+            return (L("wecom_gateway_healer · 企微守护", "wecom_gateway_healer · WeCom Watchdog"), L("PID \(pid) · 企微网关连接巡检脚本", "PID \(pid) · WeCom gateway keep-alive worker"), false)
+        }
         if joined.contains("hermes_cli") {
             let tail = args.last(where: { !$0.starts(with: "-") && !$0.contains("\n") && !$0.contains("/") }) ?? "gateway"
-            return ("Hermes 核心服务 (\(tail))", "PID \(pid) · Python 主运行时进程")
+            return (L("Hermes 核心服务 (\(tail))", "Hermes Core Service (\(tail))"), L("PID \(pid) · Python 主运行时进程", "PID \(pid) · Primary Python runtime"), false)
         }
-        // Extract script filename if node/python/sh
         for arg in args.dropFirst() where !arg.hasPrefix("-") && !arg.contains("\n") {
             if arg.contains("/") || arg.hasSuffix(".py") || arg.hasSuffix(".js") || arg.hasSuffix(".mjs") || arg.hasSuffix(".sh") {
                 let scriptBase = URL(fileURLWithPath: arg).lastPathComponent
                 if !scriptBase.isEmpty && scriptBase != binName {
-                    return ("\(scriptBase) (\(binName))", "PID \(pid) · \(arg)")
+                    return ("\(scriptBase) (\(binName))", "PID \(pid) · \(arg)", false)
                 }
             }
         }
-        return (binName, "PID \(pid) · \(path)")
+        return (binName, "PID \(pid) · \(path)", false)
     }
 
     private static func describeProcessRole(name: String, key: String, bundlePath: String?) -> String {
         let low = name.lowercased()
-        if low == "chatgpt" { return "OpenAI 桌面端（内置 Codex 常驻引擎与渲染器，闲置可关闭）" }
-        if low.contains("antigravity") { return "Antigravity AI 编程 IDE 与语言服务" }
-        if low == "orca" { return "Orca 桌面智能工作台" }
-        if low.contains("electron (开发)") { return "本地 Electron 定制开发调试实例" }
-        if low.contains("hermes") { return "Hermes 本地自动化网关与飞书 MCP 插件" }
-        if low.contains("feishu-mcp") { return "飞书开放平台 MCP 工具服务" }
-        if name.contains("企业微信") { return "企业微信客户端（已合并内置网页引擎）" }
-        if name.contains("微信") || low == "wechat" { return "微信桌面客户端" }
-        if name.contains("抖音") { return "抖音桌面客户端" }
-        if low.contains("grok") { return "Grok 桌面客户端" }
-        if low.contains("cleanmymac") { return "CleanMyMac 后台监控组件（可卸载替代）" }
-        if low.contains("safari") { return "macOS 原生浏览器与网页进程" }
-        if low.contains("chrome") { return "Google Chrome 浏览器与标签页渲染器" }
-        if low.contains("ego") { return "Ego Lite 自动化浏览器" }
-        if low.contains("doubao") || name.contains("豆包") { return "豆包桌面客户端" }
-        if low.contains("openmenubar") { return "菜单栏浏览器应用" }
-        if low.contains("postgres") { return "本地 PostgreSQL 数据库后台服务" }
-        if low.contains("redis") { return "本地 Redis 缓存后台服务" }
-        if low.contains("fixed-proxy") || low.contains("mihomo") { return "本地网络代理守护进程（关闭将影响代理联网）" }
-        if key.hasPrefix("script:") { return "独立高占用脚本与子进程任务（点击关闭仅终止该脚本，不影响其他服务）" }
-        if low.hasPrefix("python") { return "Python 独立命令行或自动化脚本进程" }
-        if low == "node" { return "Node.js 本地开发或 MCP 工具服务" }
-        if low.contains("vtdecoder") { return "macOS 硬件视频解码加速服务（播放视频时由系统按需调用）" }
-        if low.contains("wps") { return "金山 WPS 办公文档套件" }
+        if low == "chatgpt" { return L("OpenAI 桌面端（内置 Codex 常驻引擎与渲染器，闲置可关闭）", "OpenAI Desktop (bundles Codex engine & renderer; safe to quit when idle)") }
+        if low.contains("antigravity") { return L("Antigravity AI 编程 IDE 与语言服务", "Antigravity AI Coding IDE & Language Servers") }
+        if low == "orca" { return L("Orca 桌面智能工作台", "Orca AI Workspace") }
+        if low.contains("electron (开发)") || low.contains("electron (dev)") { return L("本地 Electron 定制开发调试实例", "Local Electron development debug instance") }
+        if low.contains("hermes") { return L("Hermes 本地自动化网关与飞书 MCP 插件", "Hermes local automation gateway & MCP plugins") }
+        if low.contains("feishu-mcp") { return L("飞书开放平台 MCP 工具服务", "Feishu Open Platform MCP Server") }
+        if name.contains("企业微信") || low.contains("wework") { return L("企业微信客户端（已合并内置网页引擎）", "WeCom Desktop Client (includes embedded web engine)") }
+        if name.contains("微信") || low == "wechat" { return L("微信桌面客户端", "WeChat Desktop Client") }
+        if name.contains("抖音") { return L("抖音桌面客户端", "Douyin Desktop Client") }
+        if low.contains("grok") { return L("Grok 桌面客户端", "Grok Desktop Client") }
+        if low.contains("cleanmymac") { return L("CleanMyMac 后台监控组件（可卸载替代）", "CleanMyMac background monitor (replaceable)") }
+        if low.contains("safari") { return L("macOS 原生浏览器与网页进程", "macOS Safari Browser & WebContent") }
+        if low.contains("chrome") { return L("Google Chrome 浏览器与标签页渲染器", "Google Chrome Browser & Tab Renderers") }
+        if low.contains("ego") { return L("Ego Lite 自动化浏览器", "Ego Lite Automation Browser") }
+        if low.contains("doubao") || name.contains("豆包") { return L("豆包桌面客户端", "Doubao Desktop Client") }
+        if low.contains("openmenubar") { return L("菜单栏浏览器应用", "Menu Bar Web Application") }
+        if low.contains("postgres") { return L("本地 PostgreSQL 数据库后台服务", "Local PostgreSQL Database Server") }
+        if low.contains("redis") { return L("本地 Redis 缓存后台服务", "Local Redis In-Memory Server") }
+        if low.contains("fixed-proxy") || low.contains("mihomo") { return L("本地网络代理守护进程（关闭将影响代理联网）", "Local network proxy daemon (quitting interrupts proxy routing)") }
+        if key.hasPrefix("script:") { return L("独立高占用脚本与子进程任务（点击关闭仅终止该脚本）", "Standalone heavy script task (quitting only stops this script)") }
+        if low.hasPrefix("python") { return L("Python 独立命令行或自动化脚本进程", "Standalone Python CLI / automation process") }
+        if low == "node" { return L("Node.js 本地开发或 MCP 工具服务", "Node.js local dev or MCP tool worker") }
+        if low.contains("vtdecoder") { return L("macOS 硬件视频解码加速服务（系统按需调用）", "macOS hardware video decoder service (system managed)") }
+        if low.contains("wps") { return L("金山 WPS 办公文档套件", "WPS Office Document Suite") }
         if name.contains("快捷指令") || low == "shortcuts" {
-            return "macOS 快捷指令（后台索引 AppIntents 时偶发死循环高占内存，闲置可安全关闭）"
+            return L("macOS 快捷指令（后台索引偶发死循环高占内存，闲置可安全关闭）", "macOS Shortcuts (background indexer may spin-leak; safe to quit when idle)")
         }
-        if low.contains("opencode") { return "OpenCode AI 编程命令行客户端" }
-        if low == "windowserver" { return "macOS 图形桌面合成核心（系统必需）" }
-        return bundlePath ?? "后台命令行进程"
+        if low.contains("opencode") { return L("OpenCode AI 编程命令行客户端", "OpenCode AI Coding CLI") }
+        if low == "windowserver" { return L("macOS 图形桌面合成核心（系统必需）", "macOS WindowServer compositor (system core)") }
+        return bundlePath ?? L("后台命令行进程", "Background CLI Process")
     }
 
     private static func cleanProcessDisplayName(_ raw: String) -> String {
@@ -661,15 +727,17 @@ extension SystemMonitorEngine {
         guard item.canTerminate else { return }
         let targetId = item.id
         let primaryPid = item.primaryPid
-        let allPids = item.pids
+        let subMap: [pid_t: UInt64] = Dictionary(uniqueKeysWithValues: item.subProcesses.map { ($0.pid, $0.startSec) })
 
         if !force {
             var terminated = false
-            if let nsApp = NSRunningApplication(processIdentifier: primaryPid) {
+            if primaryPid > 1, let nsApp = NSRunningApplication(processIdentifier: primaryPid) {
                 terminated = nsApp.terminate()
             }
             if !terminated {
-                for p in allPids { kill(p, SIGTERM) }
+                for p in item.pids {
+                    SafeProcessKiller.sendSignal(SIGTERM, to: p, expectedStartSec: subMap[p])
+                }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
                 guard let self = self else { return }
@@ -679,18 +747,20 @@ extension SystemMonitorEngine {
                         self.pendingForceQuitIds.insert(targetId)
                     } else {
                         self.pendingForceQuitIds.remove(targetId)
-                        self.lastMemoryActionNote = "已关闭 \(item.name)"
+                        self.lastMemoryActionNote = L("已关闭 \(item.name)", "Closed \(item.name)")
                     }
                 }
             }
         } else {
-            if let nsApp = NSRunningApplication(processIdentifier: primaryPid) {
+            if primaryPid > 1, let nsApp = NSRunningApplication(processIdentifier: primaryPid) {
                 _ = nsApp.forceTerminate()
             }
-            for p in allPids { kill(p, SIGKILL) }
+            for p in item.pids {
+                SafeProcessKiller.sendSignal(SIGKILL, to: p, expectedStartSec: subMap[p])
+            }
             pendingForceQuitIds.remove(targetId)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                self?.lastMemoryActionNote = "已强制退出 \(item.name)"
+                self?.lastMemoryActionNote = L("已强制退出 \(item.name)", "Force quit \(item.name)")
                 self?.refreshAll()
             }
         }
@@ -703,26 +773,29 @@ extension SystemMonitorEngine {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             URLCache.shared.removeAllCachedResponses()
             let cur = Self.readMemory()
-            // Gentle bounded pressure pulse (<= 768 MB) to nudge XNU clean file-cache reclamation without swapping
-            let targetBytes = Int(min(768 * 1024 * 1024, max(128 * 1024 * 1024, cur.availableBytes / 3)))
-            let chunk = 32 * 1024 * 1024
-            let count = max(1, targetBytes / chunk)
-            var blocks: [UnsafeMutableRawPointer] = []
-            for _ in 0..<count {
-                if let ptr = malloc(chunk) {
-                    memset(ptr, 1, chunk)
-                    blocks.append(ptr)
+            let diskAvail = DiskOverview.current().availableBytes
+            // Only issue gentle bounded cache-reclaim nudge when pressure/swap/disk have safe headroom (never thrash swap!)
+            if cur.pressurePercent < 65 && cur.swapUsedBytes < 4_294_967_296 && cur.availableBytes >= 1_610_612_736 && diskAvail >= 4_294_967_296 {
+                let targetBytes = Int(min(512 * 1024 * 1024, max(128 * 1024 * 1024, cur.availableBytes / 4)))
+                let chunk = 32 * 1024 * 1024
+                let count = max(1, targetBytes / chunk)
+                var blocks: [UnsafeMutableRawPointer] = []
+                for _ in 0..<count {
+                    if let ptr = malloc(chunk) {
+                        memset(ptr, 1, chunk)
+                        blocks.append(ptr)
+                    }
                 }
+                usleep(90_000)
+                for ptr in blocks { free(ptr) }
+                blocks.removeAll()
             }
-            usleep(120_000)
-            for ptr in blocks { free(ptr) }
-            blocks.removeAll()
 
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
             proc.arguments = ["-r", "cache"]
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
             try? proc.run()
             proc.waitUntilExit()
 
@@ -732,8 +805,10 @@ extension SystemMonitorEngine {
                 self?.isReclaimingMemory = false
                 self?.memory = after
                 self?.lastMemoryActionNote = gained > 10_485_760
-                    ? "已回收 \(ByteFmt.string(gained)) 可清除缓存 · 可用 \(ByteFmt.string(after.availableBytes))"
-                    : "可清除缓存已回收 · 当前可用 \(ByteFmt.string(after.availableBytes))"
+                    ? L("已回收 \(ByteFmt.string(gained)) 可清除缓存 · 可用 \(ByteFmt.string(after.availableBytes))",
+                        "Reclaimed \(ByteFmt.string(gained)) purgeable cache · \(ByteFmt.string(after.availableBytes)) available")
+                    : L("可清除缓存已回收 · 当前可用 \(ByteFmt.string(after.availableBytes))",
+                        "Purgeable cache reclaimed · \(ByteFmt.string(after.availableBytes)) available")
                 self?.refreshAll()
             }
         }
@@ -753,23 +828,25 @@ extension SystemMonitorEngine {
     func quitSingleProcess(_ sub: SubProcessItem, force: Bool = false) {
         guard sub.canTerminate else { return }
         let targetPid = sub.pid
+        let expectedStart = sub.startSec
         if !force {
-            kill(targetPid, SIGTERM)
+            SafeProcessKiller.sendSignal(SIGTERM, to: targetPid, expectedStartSec: expectedStart)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) { [weak self] in
                 guard let self = self else { return }
-                if kill(targetPid, 0) == 0 {
+                let stillSameAlive = (SafeProcessKiller.procStartSec(targetPid) == expectedStart) && (Darwin.kill(targetPid, 0) == 0)
+                if stillSameAlive {
                     self.pendingForceKillPids.insert(targetPid)
                 } else {
                     self.pendingForceKillPids.remove(targetPid)
-                    self.lastMemoryActionNote = "已结束子进程 \(sub.title) (PID \(targetPid))"
+                    self.lastMemoryActionNote = L("已结束子进程 \(sub.title) (PID \(targetPid))", "Terminated \(sub.title) (PID \(targetPid))")
                 }
                 self.refreshAll()
             }
         } else {
-            kill(targetPid, SIGKILL)
+            SafeProcessKiller.sendSignal(SIGKILL, to: targetPid, expectedStartSec: expectedStart)
             pendingForceKillPids.remove(targetPid)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                self?.lastMemoryActionNote = "已强制结束 \(sub.title) (PID \(targetPid))"
+                self?.lastMemoryActionNote = L("已强制结束 \(sub.title) (PID \(targetPid))", "Force terminated \(sub.title) (PID \(targetPid))")
                 self?.refreshAll()
             }
         }

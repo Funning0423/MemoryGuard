@@ -2,10 +2,30 @@ import AppKit
 import Darwin
 import SwiftUI
 
+enum LaunchAgentScope: String, CaseIterable, Identifiable {
+    case userAgents
+    case systemAgents
+    case systemDaemons
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .userAgents: return L("用户自启动 (~/Library/LaunchAgents)", "User LaunchAgents (~/Library/LaunchAgents)")
+        case .systemAgents: return L("系统全局代理 (/Library/LaunchAgents)", "Global LaunchAgents (/Library/LaunchAgents)")
+        case .systemDaemons: return L("系统后台守护 (/Library/LaunchDaemons)", "System LaunchDaemons (/Library/LaunchDaemons)")
+        }
+    }
+
+    var isSystemScope: Bool {
+        self != .userAgents
+    }
+}
+
 struct LaunchAgentEntry: Identifiable {
     let id: String
-    let scopeTitle: String
-    let isSystemScope: Bool
+    let scope: LaunchAgentScope
+    var isSystemScope: Bool { scope.isSystemScope }
     let label: String
     let plistURL: URL
     let programSummary: String
@@ -24,10 +44,10 @@ final class PerformanceViewModel: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let home = FileManager.default.homeDirectoryForCurrentUser
             let fm = FileManager.default
-            let roots: [(String, URL, Bool)] = [
-                ("用户自启动 (~/Library/LaunchAgents)", home.appendingPathComponent("Library/LaunchAgents"), false),
-                ("系统全局代理 (/Library/LaunchAgents)", URL(fileURLWithPath: "/Library/LaunchAgents"), true),
-                ("系统后台守护 (/Library/LaunchDaemons)", URL(fileURLWithPath: "/Library/LaunchDaemons"), true)
+            let roots: [(LaunchAgentScope, URL)] = [
+                (.userAgents, home.appendingPathComponent("Library/LaunchAgents")),
+                (.systemAgents, URL(fileURLWithPath: "/Library/LaunchAgents")),
+                (.systemDaemons, URL(fileURLWithPath: "/Library/LaunchDaemons"))
             ]
 
             let loadedOut = Self.runCmd("/bin/launchctl", ["list"])
@@ -42,7 +62,7 @@ final class PerformanceViewModel: ObservableObject {
             }
 
             var list: [LaunchAgentEntry] = []
-            for (scopeLabel, dir, isSys) in roots {
+            for (scope, dir) in roots {
                 guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
                 for url in files where url.pathExtension == "plist" {
                     guard let dict = NSDictionary(contentsOf: url) as? [String: Any] else { continue }
@@ -57,7 +77,7 @@ final class PerformanceViewModel: ObservableObject {
                     let memBytes: Int64 = (pidOpt != nil && pidOpt! > 0) ? Self.pidFootprint(pidOpt!) : 0
 
                     list.append(LaunchAgentEntry(
-                        id: url.path, scopeTitle: scopeLabel, isSystemScope: isSys,
+                        id: url.path, scope: scope,
                         label: label, plistURL: url, programSummary: prog,
                         isLoaded: isLoaded, runningPid: pidOpt, footprintBytes: memBytes,
                         isSelfGuard: label.hasSuffix(".disk-guard") || label.hasSuffix(".macos-disk-guard") || label == "com.funning0423.memory-guard.login"
@@ -96,7 +116,9 @@ final class PerformanceViewModel: ObservableObject {
                 _ = Self.runCmd("/bin/launchctl", ["bootstrap", "gui/\(uid)", item.plistURL.path])
             }
             DispatchQueue.main.async {
-                self?.toastMessage = item.isLoaded ? "已停用后台项：\(item.label)" : "已启用后台项：\(item.label)"
+                self?.toastMessage = item.isLoaded
+                    ? L("已停用后台项：\(item.label)", "Disabled background agent: \(item.label)")
+                    : L("已启用后台项：\(item.label)", "Enabled background agent: \(item.label)")
                 self?.loadLaunchAgents()
             }
         }
@@ -109,7 +131,7 @@ final class PerformanceViewModel: ObservableObject {
             _ = Self.runCmd(bin, args)
             DispatchQueue.main.async {
                 self?.runningTaskKey = nil
-                self?.toastMessage = "已完成：\(title)"
+                self?.toastMessage = L("已完成：\(title)", "Completed: \(title)")
             }
         }
     }
@@ -120,7 +142,7 @@ final class PerformanceViewModel: ObservableObject {
         p.arguments = args
         let pipe = Pipe()
         p.standardOutput = pipe
-        p.standardError = Pipe()
+        p.standardError = FileHandle.nullDevice
         try? p.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
@@ -129,13 +151,8 @@ final class PerformanceViewModel: ObservableObject {
 }
 
 struct PerformanceView: View {
+    @ObservedObject private var lang = AppLanguageManager.shared
     @StateObject private var vm = PerformanceViewModel()
-
-    private let scopes = [
-        "用户自启动 (~/Library/LaunchAgents)",
-        "系统全局代理 (/Library/LaunchAgents)",
-        "系统后台守护 (/Library/LaunchDaemons)"
-    ]
 
     var body: some View {
         ScrollView {
@@ -146,39 +163,41 @@ struct PerformanceView: View {
                         .background(RoundedRectangle(cornerRadius: 9).fill(Color.green.opacity(0.1)))
                 }
 
-                Text("macOS 系统维护例程")
+                Text(L("macOS 系统维护例程", "macOS System Maintenance Routines"))
                     .font(.system(size: 14, weight: .semibold))
 
                 HStack(spacing: 12) {
-                    maintCard(key: "dns", icon: "network", title: "刷新 DNS 缓存", desc: "解决域名解析异常或网页连接缓慢") {
-                        vm.runMaintenance(key: "dns", title: "刷新 DNS 解析缓存", bin: "/usr/bin/dscacheutil", args: ["-flushcache"])
+                    maintCard(key: "dns", icon: "network", title: L("刷新 DNS 缓存", "Flush DNS Cache"), desc: L("解决域名解析异常或网页连接缓慢", "Fix stale domain resolution or slow connections")) {
+                        vm.runMaintenance(key: "dns", title: L("刷新 DNS 解析缓存", "Flush DNS Cache"), bin: "/usr/bin/dscacheutil", args: ["-flushcache"])
                     }
-                    maintCard(key: "ql", icon: "eye", title: "重建快速预览缓存", desc: "修复访达空格预览与文件缩略图错乱") {
-                        vm.runMaintenance(key: "ql", title: "重建 QuickLook 缩略图缓存", bin: "/usr/bin/qlmanage", args: ["-r", "cache"])
+                    maintCard(key: "ql", icon: "eye", title: L("重建快速预览缓存", "Rebuild QuickLook Cache"), desc: L("修复访达空格预览与文件缩略图错乱", "Repair broken Finder thumbnails & QuickLook previews")) {
+                        vm.runMaintenance(key: "ql", title: L("重建 QuickLook 缩略图缓存", "Rebuild QuickLook Cache"), bin: "/usr/bin/qlmanage", args: ["-r", "cache"])
                     }
-                    maintCard(key: "font", icon: "textformat", title: "清理用户字体缓存", desc: "修复软件字体渲染发虚或乱码问题") {
-                        vm.runMaintenance(key: "font", title: "清理用户级字体缓存数据库", bin: "/usr/bin/atsutil", args: ["databases", "-removeUser"])
+                    maintCard(key: "font", icon: "textformat", title: L("清理用户字体缓存", "Clear User Font Cache"), desc: L("修复软件字体渲染发虚或乱码问题", "Fix garbled or blurry user font rendering")) {
+                        vm.runMaintenance(key: "font", title: L("清理用户级字体缓存数据库", "Clear User Font Database"), bin: "/usr/bin/atsutil", args: ["databases", "-removeUser"])
                     }
                 }
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("全域自启动代理与后台守护服务（共 \(vm.agents.count) 项）")
+                        Text(L("全域自启动代理与后台守护服务（共 \(vm.agents.count) 项）",
+                               "LaunchAgents & Background Daemons (\(vm.agents.count))"))
                             .font(.system(size: 14, weight: .semibold))
-                        Text("完整覆盖用户级 LaunchAgents、系统全局代理与第三方后台守护进程，并实时检测物理内存占用")
+                        Text(L("完整覆盖用户级 LaunchAgents、系统全局代理与第三方后台守护进程，并实时检测物理内存占用",
+                               "Inspects user LaunchAgents, global agents & third-party daemons with live physical RAM footprint"))
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button(action: { vm.loadLaunchAgents() }) {
-                        Label("刷新", systemImage: "arrow.clockwise").font(.system(size: 11.5))
+                        Label(L("刷新", "Refresh"), systemImage: "arrow.clockwise").font(.system(size: 11.5))
                     }.buttonStyle(.bordered).controlSize(.small).fixedSize()
                 }
 
-                ForEach(scopes, id: \.self) { sc in
-                    let group = vm.agents.filter { $0.scopeTitle == sc }
+                ForEach(LaunchAgentScope.allCases) { sc in
+                    let group = vm.agents.filter { $0.scope == sc }
                     if !group.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("\(sc) · \(group.count) 项")
+                            Text(L("\(sc.title) · \(group.count) 项", "\(sc.title) · \(group.count)"))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(.secondary)
                             VStack(spacing: 0) {
@@ -207,7 +226,7 @@ struct PerformanceView: View {
                 HStack(spacing: 6) {
                     Text(ag.label).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
                     if ag.isSelfGuard {
-                        Text("0 MB 微哨兵")
+                        Text(L("0 MB 微哨兵", "0 MB Micro-Gate"))
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(Color.accentColor)
                             .padding(.horizontal, 6).padding(.vertical, 1)
@@ -229,21 +248,25 @@ struct PerformanceView: View {
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             } else if ag.isLoaded {
-                Text("按需休眠 (0 B)")
+                Text(L("按需休眠 (0 B)", "On-Demand (0 B)"))
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
             }
             Button(action: { NSWorkspace.shared.selectFile(ag.plistURL.path, inFileViewerRootedAtPath: "") }) {
                 Image(systemName: "folder").font(.system(size: 11.5))
-            }.buttonStyle(.plain).foregroundStyle(.secondary).help("在访达中定位 plist")
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help(L("在访达中定位 plist", "Reveal plist in Finder"))
+            .accessibilityLabel(L("在访达中定位 plist", "Reveal plist in Finder"))
 
             if !ag.isSystemScope {
-                Button(ag.isLoaded ? "停用" : "启用") { vm.toggleAgent(ag) }
+                Button(ag.isLoaded ? L("停用", "Disable") : L("启用", "Enable")) { vm.toggleAgent(ag) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .fixedSize()
             } else {
-                Button("定位管理") { vm.toggleAgent(ag) }
+                Button(L("定位管理", "Reveal")) { vm.toggleAgent(ag) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .fixedSize()
@@ -257,7 +280,7 @@ struct PerformanceView: View {
             HStack {
                 Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.accentColor)
                 Spacer()
-                Button(vm.runningTaskKey == key ? "执行中…" : "运行", action: action)
+                Button(vm.runningTaskKey == key ? L("执行中…", "Running…") : L("运行", "Run"), action: action)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .fixedSize()

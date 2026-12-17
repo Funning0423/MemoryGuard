@@ -17,7 +17,11 @@ enum FastDiskSizer {
             return Int64(st.st_blocks) * 512
         }
 
-        var seenInodes = Set<UInt64>()
+        struct DevIno: Hashable {
+            let dev: dev_t
+            let ino: ino_t
+        }
+        var seenInodes = Set<DevIno>()
         seenInodes.reserveCapacity(1024)
         var total: Int64 = 0
         var stack: [(String, Int)] = [(url.path, 0)]
@@ -47,7 +51,7 @@ enum FastDiskSizer {
                     stack.append((child, depth + 1))
                 } else {
                     if cst.st_nlink > 1 {
-                        if !seenInodes.insert(cst.st_ino).inserted { continue }
+                        if !seenInodes.insert(DevIno(dev: cst.st_dev, ino: cst.st_ino)).inserted { continue }
                     }
                     total += Int64(cst.st_blocks) * 512
                 }
@@ -59,10 +63,15 @@ enum FastDiskSizer {
 
 struct AppAssociatedPath: Identifiable {
     let id: String
-    let kind: String
+    let zhKind: String
+    let enKind: String
     let url: URL
     let sizeBytes: Int64
     let defaultChecked: Bool
+    let isSafeSlimTopDir: Bool
+    let isLaunchAgent: Bool
+
+    var kind: String { L(zhKind, enKind) }
 }
 
 struct InstalledAppBundle: Identifiable {
@@ -219,6 +228,7 @@ final class UninstallerViewModel: ObservableObject {
     @Published var needsFullDiskAccess: Bool = false
     @Published var statusBanner: String? = nil
     @Published var confirmUninstallApp: InstalledAppBundle? = nil
+    @Published var confirmSlimApp: InstalledAppBundle? = nil
 
     var totalAllRemnantsBytes: Int64 {
         var seen: Set<String> = []
@@ -346,7 +356,7 @@ final class UninstallerViewModel: ObservableObject {
                 // Switch from whole-folder selection to granular safe sub-item selection!
                 self.checkedRemnantPaths = Set(
                     app.associatedPaths
-                        .filter { $0.kind.contains("缓存") || $0.kind.contains("日志") || $0.kind.contains("窗口恢复") }
+                        .filter { $0.isSafeSlimTopDir }
                         .filter { rem in !autoSubChecked.contains(where: { $0.hasPrefix(rem.id + "/") }) }
                         .map { $0.id }
                 )
@@ -357,9 +367,11 @@ final class UninstallerViewModel: ObservableObject {
                 let totalSlim = self.selectedCleanTotalBytes(for: app)
                 let totalCount = self.checkedRemnantPaths.count + self.checkedSubPaths.count
                 if totalCount > 0 {
-                    self.statusBanner = "已自动展开并勾选 \(totalCount) 处可安全瘦身缓存/构建产物（预计释放 \(ByteFmt.string(totalSlim))，源码与核心数据均受保护）"
+                    self.statusBanner = L("已自动展开并勾选 \(totalCount) 处可安全瘦身缓存/构建产物（预计释放 \(ByteFmt.string(totalSlim))，源码与核心数据均受保护）",
+                                          "Auto-selected \(totalCount) safe caches & build outputs (est. \(ByteFmt.string(totalSlim)) — core data & source code protected)")
                 } else {
-                    self.statusBanner = "未发现明显冗余缓存或构建产物，你可以点击各目录左侧箭头手动逐级展开检查"
+                    self.statusBanner = L("未发现明显冗余缓存或构建产物，可点击各目录左侧箭头手动逐级展开检查",
+                                          "No obvious redundant caches found — click folder arrows to inspect manually")
                 }
             }
         }
@@ -391,59 +403,58 @@ final class UninstallerViewModel: ObservableObject {
                 }
             }
 
+            struct PendingAppMeta {
+                let url: URL
+                let disp: String
+                let bid: String
+                let ver: String
+                let appSize: Int64
+                let assoc: [AppAssociatedPath]
+            }
+
             let index = LibraryDirIndex.build(home: home)
             let lock = NSLock()
-            var found: [InstalledAppBundle] = []
+            var metas: [PendingAppMeta] = []
             var anyDenied = false
 
-            let group = DispatchGroup()
-            let sem = DispatchSemaphore(value: 4)
-            for url in appURLs {
-                group.enter()
-                DispatchQueue.global(qos: .userInitiated).async {
-                    sem.wait()
-                    defer { sem.signal(); group.leave() }
+            DispatchQueue.concurrentPerform(iterations: appURLs.count) { idx in
+                let url = appURLs[idx]
+                let plistURL = url.appendingPathComponent("Contents/Info.plist")
+                let dict = NSDictionary(contentsOf: plistURL) as? [String: Any]
+                let bid = (dict?["CFBundleIdentifier"] as? String) ?? ""
+                let fileBase = url.deletingPathExtension().lastPathComponent
+                let localizedDisp = fm.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+                let disp = (dict?["CFBundleDisplayName"] as? String)
+                    ?? (localizedDisp.isEmpty ? nil : localizedDisp)
+                    ?? (dict?["CFBundleName"] as? String)
+                    ?? fileBase
+                let ver = (dict?["CFBundleShortVersionString"] as? String) ?? "1.0"
 
-                    let plistURL = url.appendingPathComponent("Contents/Info.plist")
-                    let dict = NSDictionary(contentsOf: plistURL) as? [String: Any]
-                    let bid = (dict?["CFBundleIdentifier"] as? String) ?? ""
-                    let fileBase = url.deletingPathExtension().lastPathComponent
-                    let localizedDisp = fm.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
-                    let disp = (dict?["CFBundleDisplayName"] as? String)
-                        ?? (localizedDisp.isEmpty ? nil : localizedDisp)
-                        ?? (dict?["CFBundleName"] as? String)
-                        ?? fileBase
-                    let ver = (dict?["CFBundleShortVersionString"] as? String) ?? "1.0"
+                var localDenied = false
+                let appSize = FastDiskSizer.physicalSize(of: url, maxDepth: 24, permissionDenied: &localDenied)
+                let declaredExts = Self.extractDeclaredPackageExtensions(from: dict)
+                let assoc = Self.resolveDeepAssociations(
+                    fileBase: fileBase, displayName: disp, localizedName: localizedDisp,
+                    bundleId: bid, declaredExts: declaredExts, index: index, denied: &localDenied
+                )
 
-                    var localDenied = false
-                    let appSize = FastDiskSizer.physicalSize(of: url, maxDepth: 24, permissionDenied: &localDenied)
-                    let declaredExts = Self.extractDeclaredPackageExtensions(from: dict)
-                    let assoc = Self.resolveDeepAssociations(
-                        fileBase: fileBase, displayName: disp, localizedName: localizedDisp,
-                        bundleId: bid, declaredExts: declaredExts, index: index, denied: &localDenied
-                    )
-
-                    var icon: NSImage = NSImage()
-                    DispatchQueue.main.sync {
-                        let ic = NSWorkspace.shared.icon(forFile: url.path)
-                        ic.size = NSSize(width: 36, height: 36)
-                        icon = ic
-                    }
-
-                    let bundle = InstalledAppBundle(
-                        id: url.path, name: disp, bundleId: bid, version: ver,
-                        appURL: url, icon: icon, appSizeBytes: appSize, associatedPaths: assoc
-                    )
-                    lock.lock()
-                    found.append(bundle)
-                    if localDenied { anyDenied = true }
-                    lock.unlock()
-                }
+                let meta = PendingAppMeta(url: url, disp: disp, bid: bid, ver: ver, appSize: appSize, assoc: assoc)
+                lock.lock()
+                metas.append(meta)
+                if localDenied { anyDenied = true }
+                lock.unlock()
             }
-            group.wait()
 
-            found.sort { $0.totalFootprintBytes > $1.totalFootprintBytes }
             DispatchQueue.main.async {
+                var found: [InstalledAppBundle] = metas.map { m in
+                    let ic = NSWorkspace.shared.icon(forFile: m.url.path)
+                    ic.size = NSSize(width: 36, height: 36)
+                    return InstalledAppBundle(
+                        id: m.url.path, name: m.disp, bundleId: m.bid, version: m.ver,
+                        appURL: m.url, icon: ic, appSizeBytes: m.appSize, associatedPaths: m.assoc
+                    )
+                }
+                found.sort { $0.totalFootprintBytes > $1.totalFootprintBytes }
                 self?.apps = found
                 self?.needsFullDiskAccess = anyDenied
                 if let cur = self?.selectedAppId, let match = found.first(where: { $0.id == cur }) {
@@ -506,12 +517,15 @@ extension UninstallerViewModel {
         var results: [AppAssociatedPath] = []
         var seen: Set<String> = []
 
-        func add(_ url: URL, kind: String, defaultChecked: Bool = true) {
+        func add(_ url: URL, zh: String, en: String, defaultChecked: Bool = true, isSafeSlim: Bool = false, isAgent: Bool = false) {
             let p = url.path
             guard !seen.contains(p), fm.fileExists(atPath: p) else { return }
             seen.insert(p)
             let sz = FastDiskSizer.physicalSize(of: url, maxDepth: 28, permissionDenied: &denied)
-            results.append(AppAssociatedPath(id: p, kind: kind, url: url, sizeBytes: sz, defaultChecked: defaultChecked))
+            results.append(AppAssociatedPath(
+                id: p, zhKind: zh, enKind: en, url: url, sizeBytes: sz,
+                defaultChecked: defaultChecked, isSafeSlimTopDir: isSafeSlim, isLaunchAgent: isAgent
+            ))
         }
 
         let bidLow = bundleId.lowercased()
@@ -532,33 +546,33 @@ extension UninstallerViewModel {
         let productToken = bidParts.count >= 3 ? norm(bidParts[2]) : ""
         let bidPrefix3 = bidParts.count >= 3 ? bidParts.prefix(3).joined(separator: ".") : bidLow
 
-        let dirSpecs: [(String, String)] = [
-            ("Application Support", "应用支持数据"),
-            ("Containers", "沙盒容器数据"),
-            ("Group Containers", "共享组容器"),
-            ("Daemon Containers", "后台守护容器"),
-            ("Caches", "应用缓存"),
-            ("DARWIN_CACHE", "系统底层编译/运行缓存"),
-            ("WebKit", "WebKit 网页存储"),
-            ("HTTPStorages", "网络会话存储"),
-            ("Logs", "运行诊断日志"),
-            ("Saved Application State", "窗口恢复状态"),
-            ("Preferences", "偏好配置文件"),
-            ("Cookies", "Cookies 存储"),
-            ("Application Scripts", "应用脚本"),
-            ("LaunchAgents", "用户级自启动项"),
-            ("TOP_USER_LIBRARY", "独立厂商资源目录"),
-            ("/Library/Application Support", "系统级应用数据"),
-            ("TOP_SYS_LIBRARY", "系统级厂商支持目录"),
-            ("/Library/LaunchAgents", "系统级自启动代理"),
-            ("/Library/LaunchDaemons", "系统级后台服务")
+        let dirSpecs: [(String, String, String, Bool, Bool)] = [
+            ("Application Support", "应用支持数据", "Application Support", false, false),
+            ("Containers", "沙盒容器数据", "Sandbox Container", false, false),
+            ("Group Containers", "共享组容器", "Group Container", false, false),
+            ("Daemon Containers", "后台守护容器", "Daemon Container", false, false),
+            ("Caches", "应用缓存", "App Caches", true, false),
+            ("DARWIN_CACHE", "系统底层编译/运行缓存", "Darwin Runtime Cache", true, false),
+            ("WebKit", "WebKit 网页存储", "WebKit Storage", true, false),
+            ("HTTPStorages", "网络会话存储", "HTTP Session Storage", false, false),
+            ("Logs", "运行诊断日志", "Diagnostic Logs", true, false),
+            ("Saved Application State", "窗口恢复状态", "Saved Window State", true, false),
+            ("Preferences", "偏好配置文件", "Preferences (.plist)", false, false),
+            ("Cookies", "Cookies 存储", "Cookies Storage", false, false),
+            ("Application Scripts", "应用脚本", "Application Scripts", false, false),
+            ("LaunchAgents", "用户级自启动项", "User LaunchAgent", false, true),
+            ("TOP_USER_LIBRARY", "独立厂商资源目录", "Vendor Library Folder", false, false),
+            ("/Library/Application Support", "系统级应用数据", "System App Support", false, false),
+            ("TOP_SYS_LIBRARY", "系统级厂商支持目录", "System Vendor Folder", false, false),
+            ("/Library/LaunchAgents", "系统级自启动代理", "System LaunchAgent", false, true),
+            ("/Library/LaunchDaemons", "系统级后台服务", "System LaunchDaemon", false, true)
         ]
 
         let isProtectedWorkspaceApp = (baseNorm == "orca")
         let nonGenericVendor = !vendorToken.isEmpty && vendorToken.count >= 5
             && !["apple", "github", "electron", "chromium", "google", "microsoft", "tencent"].contains(vendorToken)
 
-        for (dirKey, kindLabel) in dirSpecs {
+        for (dirKey, zhLabel, enLabel, safeSlim, isAgent) in dirSpecs {
             for entry in index.entriesByDir[dirKey] ?? [] {
                 let ename = entry.lastPathComponent
                 let elow = ename.lowercased()
@@ -589,48 +603,46 @@ extension UninstallerViewModel {
                 }
                 if matched {
                     let defCheck = !isProtectedWorkspaceApp && !dirKey.hasPrefix("/Library/Launch")
-                    add(entry, kind: kindLabel, defaultChecked: defCheck)
+                    add(entry, zh: zhLabel, en: enLabel, defaultChecked: defCheck, isSafeSlim: safeSlim, isAgent: isAgent)
                 }
             }
         }
 
-        // 2-level Vendor subfolders (e.g. Citro Labs/ego lite, Citro Labs/EgoUpdater, Google/Chrome)
         for vsub in index.vendorSubdirs {
             let parentNorm = norm(vsub.deletingLastPathComponent().lastPathComponent)
             let childNorm = norm(vsub.lastPathComponent)
             if normNames.contains(childNorm) || (!vendorToken.isEmpty && vendorToken != "apple" && parentNorm == vendorToken && (!productToken.isEmpty && childNorm.contains(productToken))) {
                 let isCache = vsub.path.contains("/Library/Caches/")
-                add(vsub, kind: isCache ? "厂商级应用缓存" : "厂商级应用数据", defaultChecked: !isProtectedWorkspaceApp)
+                add(vsub, zh: isCache ? "厂商级应用缓存" : "厂商级应用数据", en: isCache ? "Vendor App Cache" : "Vendor App Data", defaultChecked: !isProtectedWorkspaceApp, isSafeSlim: isCache)
             }
         }
 
-        // Home workspace / runtime hidden folders (counted for accurate total footprint, unchecked by default for safety!)
         let home = index.home
-        let workspaceMap: [(String, [URL], String)] = [
-            ("hermes", [home.appendingPathComponent(".hermes")], "Hermes 本地运行时与技能工作区（默认保护不勾选）"),
-            ("antigravity", [home.appendingPathComponent(".gemini/antigravity"), home.appendingPathComponent(".gemini/antigravity-cli")], "Antigravity 本地会话与 CLI 数据（默认保护不勾选）"),
-            ("codex", [home.appendingPathComponent(".codex"), home.appendingPathComponent(".cache/codex-runtimes"), home.appendingPathComponent(".cache/codex-official-cli")], "Codex 会话数据库与运行时（默认保护不勾选）"),
-            ("chatgpt", [home.appendingPathComponent(".codex")], "关联本地 Codex 工作区（默认保护不勾选）"),
-            ("qwenworkcn", [home.appendingPathComponent(".qwenworkcn")], "千问工作台本地空间（默认保护不勾选）"),
-            ("qoderworkcn", [home.appendingPathComponent(".qoderworkcn")], "QoderWork CN 本地空间（默认保护不勾选）"),
-            ("qoderwork", [home.appendingPathComponent(".qoderwork")], "QoderWork 本地空间（默认保护不勾选）"),
-            ("claude", [home.appendingPathComponent(".claude")], "Claude 本地配置与历史（默认保护不勾选）"),
-            ("orca", [home.appendingPathComponent("orca"), home.appendingPathComponent(".cache/orca-node-runtime")], "Orca 核心源码与运行时（受保护，默认不勾选）"),
-            ("parallelsdesktop", [home.appendingPathComponent("Applications (Parallels)")], "Parallels 虚拟机快捷应用包"),
-            ("cocosdashboard", [home.appendingPathComponent(".Cocos"), home.appendingPathComponent("Cocos")], "Cocos 引擎与本地组件仓库（默认保护）"),
-            ("cocoscreator", [home.appendingPathComponent(".Cocos"), home.appendingPathComponent("Cocos")], "Cocos 引擎与本地组件仓库（默认保护）"),
-            ("ollama", [home.appendingPathComponent(".ollama"), home.appendingPathComponent("ollama")], "Ollama 本地大模型权重仓库（默认保护）"),
-            ("lmstudio", [home.appendingPathComponent(".lmstudio"), home.appendingPathComponent(".cache/lm-studio")], "LM Studio 本地大模型权重仓库（默认保护）"),
-            ("orbstack", [home.appendingPathComponent("OrbStack"), home.appendingPathComponent(".orbstack")], "OrbStack 容器与虚拟机镜像（默认保护）"),
-            ("docker", [home.appendingPathComponent(".docker")], "Docker 本地配置与镜像缓存（默认保护）"),
-            ("androidstudio", [home.appendingPathComponent("Library/Android"), home.appendingPathComponent(".android"), home.appendingPathComponent(".gradle"), home.appendingPathComponent("AndroidStudioProjects")], "Android SDK、模拟器镜像与构建缓存（默认保护）"),
-            ("xcode", [home.appendingPathComponent("Library/Developer/Xcode"), home.appendingPathComponent("Library/Developer/CoreSimulator")], "Xcode 编译产物与 iOS 模拟器镜像（默认保护）"),
-            ("wechatwebdevtools", [home.appendingPathComponent("WeChatProjects")], "微信开发者工具本地项目区（默认保护）"),
-            ("doubao", [home.appendingPathComponent("Doubao")], "豆包本地下载与工作目录（默认保护）")
+        let workspaceMap: [(String, [URL], String, String)] = [
+            ("hermes", [home.appendingPathComponent(".hermes")], "Hermes 本地运行时与技能工作区（默认保护）", "Hermes Runtime & Skills Workspace (Protected)"),
+            ("antigravity", [home.appendingPathComponent(".gemini/antigravity"), home.appendingPathComponent(".gemini/antigravity-cli")], "Antigravity 本地会话与 CLI 数据（默认保护）", "Antigravity Sessions & CLI Data (Protected)"),
+            ("codex", [home.appendingPathComponent(".codex"), home.appendingPathComponent(".cache/codex-runtimes"), home.appendingPathComponent(".cache/codex-official-cli")], "Codex 会话数据库与运行时（默认保护）", "Codex Session DB & Runtime (Protected)"),
+            ("chatgpt", [home.appendingPathComponent(".codex")], "关联本地 Codex 工作区（默认保护）", "Linked Local Codex Workspace (Protected)"),
+            ("qwenworkcn", [home.appendingPathComponent(".qwenworkcn")], "千问工作台本地空间（默认保护）", "QwenWork Local Workspace (Protected)"),
+            ("qoderworkcn", [home.appendingPathComponent(".qoderworkcn")], "QoderWork CN 本地空间（默认保护）", "QoderWork CN Workspace (Protected)"),
+            ("qoderwork", [home.appendingPathComponent(".qoderwork")], "QoderWork 本地空间（默认保护）", "QoderWork Workspace (Protected)"),
+            ("claude", [home.appendingPathComponent(".claude")], "Claude 本地配置与历史（默认保护）", "Claude Local Config & History (Protected)"),
+            ("orca", [home.appendingPathComponent("orca"), home.appendingPathComponent(".cache/orca-node-runtime")], "Orca 核心源码与运行时（受保护，默认不勾选）", "Orca Core Source & Runtime (Protected)"),
+            ("parallelsdesktop", [home.appendingPathComponent("Applications (Parallels)")], "Parallels 虚拟机快捷应用包", "Parallels VM App Shortcuts"),
+            ("cocosdashboard", [home.appendingPathComponent(".Cocos"), home.appendingPathComponent("Cocos")], "Cocos 引擎与本地组件仓库（默认保护）", "Cocos Engine & Components (Protected)"),
+            ("cocoscreator", [home.appendingPathComponent(".Cocos"), home.appendingPathComponent("Cocos")], "Cocos 引擎与本地组件仓库（默认保护）", "Cocos Engine & Components (Protected)"),
+            ("ollama", [home.appendingPathComponent(".ollama"), home.appendingPathComponent("ollama")], "Ollama 本地大模型权重仓库（默认保护）", "Ollama Local LLM Weights (Protected)"),
+            ("lmstudio", [home.appendingPathComponent(".lmstudio"), home.appendingPathComponent(".cache/lm-studio")], "LM Studio 本地大模型权重仓库（默认保护）", "LM Studio Local LLM Weights (Protected)"),
+            ("orbstack", [home.appendingPathComponent("OrbStack"), home.appendingPathComponent(".orbstack")], "OrbStack 容器与虚拟机镜像（默认保护）", "OrbStack Containers & VM Images (Protected)"),
+            ("docker", [home.appendingPathComponent(".docker")], "Docker 本地配置与镜像缓存（默认保护）", "Docker Config & Image Cache (Protected)"),
+            ("androidstudio", [home.appendingPathComponent("Library/Android"), home.appendingPathComponent(".android"), home.appendingPathComponent(".gradle"), home.appendingPathComponent("AndroidStudioProjects")], "Android SDK、模拟器镜像与构建缓存（默认保护）", "Android SDK, Emulators & Gradle (Protected)"),
+            ("xcode", [home.appendingPathComponent("Library/Developer/Xcode"), home.appendingPathComponent("Library/Developer/CoreSimulator")], "Xcode 编译产物与 iOS 模拟器镜像（默认保护）", "Xcode DerivedData & Simulators (Protected)"),
+            ("wechatwebdevtools", [home.appendingPathComponent("WeChatProjects")], "微信开发者工具本地项目区（默认保护）", "WeChat DevTools Projects (Protected)"),
+            ("doubao", [home.appendingPathComponent("Doubao")], "豆包本地下载与工作目录（默认保护）", "Doubao Downloads & Workspace (Protected)")
         ]
-        for (key, urls, label) in workspaceMap where baseNorm == key || (key == "codex" && baseNorm.hasPrefix("codex")) || (key == "parallelsdesktop" && bidLow.hasPrefix("com.parallels.")) {
+        for (key, urls, zhL, enL) in workspaceMap where baseNorm == key || (key == "codex" && baseNorm.hasPrefix("codex")) || (key == "parallelsdesktop" && bidLow.hasPrefix("com.parallels.")) {
             let defChk = (key == "parallelsdesktop")
-            for u in urls { add(u, kind: label, defaultChecked: defChk) }
+            for u in urls { add(u, zh: zhL, en: enL, defaultChecked: defChk) }
         }
 
         // Associate exclusive Virtual Machine disk images (.pvm, .vmwarevm, .utm, .vdi, .vbox) & dedicated media vaults!
@@ -656,10 +668,10 @@ extension UninstallerViewModel {
         let vmExts: Set<String> = ["pvm", "pvmz", "macvm", "hdd", "vmwarevm", "vmdk", "utm", "vbox", "vdi", "qcow2", "ova"]
         for ext in ownedExts {
             for pkgURL in index.exclusivePackagesByExt[ext] ?? [] {
-                let kindTitle = vmExts.contains(ext)
-                    ? "虚拟机镜像文件 · \(pkgURL.lastPathComponent)"
-                    : "专属工程资源库 · \(pkgURL.lastPathComponent)"
-                add(pkgURL, kind: kindTitle, defaultChecked: false)
+                let isVM = vmExts.contains(ext)
+                let zhT = isVM ? "虚拟机镜像文件 · \(pkgURL.lastPathComponent)" : "专属工程资源库 · \(pkgURL.lastPathComponent)"
+                let enT = isVM ? "VM Disk Image · \(pkgURL.lastPathComponent)" : "Project Vault · \(pkgURL.lastPathComponent)"
+                add(pkgURL, zh: zhT, en: enT, defaultChecked: false)
             }
         }
 
@@ -668,63 +680,79 @@ extension UninstallerViewModel {
 
     func performRemoval(app: InstalledAppBundle, includeAppBundle: Bool, onComplete: @escaping () -> Void) {
         let selectedAssoc = app.associatedPaths.filter { checkedRemnantPaths.contains($0.id) }
+        let sortedSubs = Array(checkedSubPaths).sorted()
+        let subSizesSnapshot = checkedSubSizes
         if includeAppBundle && !app.bundleId.isEmpty && app.bundleId.lowercased() != "com.github.electron" {
             for r in NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleId) {
                 _ = r.terminate()
             }
         }
         let uid = getuid()
-        for item in selectedAssoc where item.kind.contains("自启动") {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-            proc.arguments = ["bootout", "gui/\(uid)", item.url.path]
-            try? proc.run()
-            proc.waitUntilExit()
-        }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
 
-        let fm = FileManager.default
-        var movedCount = 0
-        var movedBytes: Int64 = 0
-        for item in selectedAssoc {
-            if (try? fm.trashItem(at: item.url, resultingItemURL: nil)) != nil {
-                movedCount += 1
-                movedBytes += item.sizeBytes
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            for item in selectedAssoc where item.isLaunchAgent && !item.url.path.hasPrefix("/Library/") {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+                proc.arguments = ["bootout", "gui/\(uid)", item.url.path]
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                try? proc.run()
+                proc.waitUntilExit()
+            }
+
+            let fm = FileManager.default
+            var movedCount = 0
+            var movedBytes: Int64 = 0
+            for item in selectedAssoc {
+                let p = item.url.path
+                if p == "\(home)/orca" || p.hasPrefix("\(home)/orca/") { continue }
+                if (try? fm.trashItem(at: item.url, resultingItemURL: nil)) != nil {
+                    movedCount += 1
+                    movedBytes += item.sizeBytes
+                }
+            }
+
+            var trashedSubRoots: [String] = selectedAssoc.map { $0.id }
+            for sp in sortedSubs {
+                if sp == "\(home)/orca" || sp.hasPrefix("\(home)/orca/") { continue }
+                if trashedSubRoots.contains(where: { sp == $0 || sp.hasPrefix($0 + "/") }) { continue }
+                let u = URL(fileURLWithPath: sp)
+                if (try? fm.trashItem(at: u, resultingItemURL: nil)) != nil {
+                    movedCount += 1
+                    movedBytes += (subSizesSnapshot[sp] ?? 0)
+                    trashedSubRoots.append(sp)
+                }
+            }
+
+            if includeAppBundle {
+                if (try? fm.trashItem(at: app.appURL, resultingItemURL: nil)) != nil {
+                    movedCount += 1
+                    movedBytes += app.appSizeBytes
+                }
+            }
+
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.childrenCache.removeAll()
+                self.checkedSubPaths.removeAll()
+                self.statusBanner = includeAppBundle
+                    ? L("已将「\(app.name)」及 \(max(0, movedCount - 1)) 项关联数据移至废纸篓（共 \(ByteFmt.string(movedBytes))）",
+                        "Moved \"\(app.name)\" and \(max(0, movedCount - 1)) associated items to Trash (\(ByteFmt.string(movedBytes)))")
+                    : L("已安全清理「\(app.name)」勾选的 \(movedCount) 项冗余/关联子项至废纸篓（释放 \(ByteFmt.string(movedBytes))）",
+                        "Moved \(movedCount) selected items for \"\(app.name)\" to Trash (\(ByteFmt.string(movedBytes)) freed)")
+                onComplete()
+                self.scanInstalledApps()
             }
         }
-
-        // Also move granularly checked sub-items (skipping any sub-item already inside a trashed ancestor)
-        let sortedSubs = Array(checkedSubPaths).sorted()
-        var trashedSubRoots: [String] = selectedAssoc.map { $0.id }
-        for sp in sortedSubs {
-            if trashedSubRoots.contains(where: { sp == $0 || sp.hasPrefix($0 + "/") }) { continue }
-            let u = URL(fileURLWithPath: sp)
-            if (try? fm.trashItem(at: u, resultingItemURL: nil)) != nil {
-                movedCount += 1
-                movedBytes += (checkedSubSizes[sp] ?? 0)
-                trashedSubRoots.append(sp)
-            }
-        }
-
-        if includeAppBundle {
-            if (try? fm.trashItem(at: app.appURL, resultingItemURL: nil)) != nil {
-                movedCount += 1
-                movedBytes += app.appSizeBytes
-            }
-        }
-
-        childrenCache.removeAll()
-        checkedSubPaths.removeAll()
-        statusBanner = includeAppBundle
-            ? "已将「\(app.name)」及 \(max(0, movedCount - 1)) 项关联数据移至废纸篓（共 \(ByteFmt.string(movedBytes))）"
-            : "已安全清理「\(app.name)」勾选的 \(movedCount) 项冗余/关联子项至废纸篓（释放 \(ByteFmt.string(movedBytes))）"
-        onComplete()
-        scanInstalledApps()
     }
 }
 
 struct AppUninstallerView: View {
+    @ObservedObject private var lang = AppLanguageManager.shared
     @StateObject private var vm = UninstallerViewModel()
     @ObservedObject var historyVM: HistoryViewModel
+    @AppStorage("mg_hide_fda_inline_tip") private var hideFDATip: Bool = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -732,13 +760,15 @@ struct AppUninstallerView: View {
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("搜索已安装应用…", text: $vm.searchText)
+                        TextField(L("搜索已安装应用…", "Search installed apps…"), text: $vm.searchText)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5))
                         if !vm.searchText.isEmpty {
                             Button(action: { vm.searchText = "" }) {
                                 Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
-                            }.buttonStyle(.plain)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(L("清空搜索", "Clear search"))
                         }
                         Button(action: { vm.scanInstalledApps() }) {
                             Image(systemName: "arrow.clockwise")
@@ -747,7 +777,8 @@ struct AppUninstallerView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(vm.isScanning)
-                        .help("重新深度扫描所有应用与关联目录")
+                        .help(L("重新深度扫描所有应用与关联目录", "Rescan all installed apps & associated folders"))
+                        .accessibilityLabel(L("重新扫描", "Rescan"))
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 7)
@@ -755,11 +786,12 @@ struct AppUninstallerView: View {
 
                     if !vm.apps.isEmpty {
                         HStack {
-                            Text("共 \(vm.apps.count) 款 · 关联 \(ByteFmt.compact(vm.totalAllRemnantsBytes))")
+                            Text(L("共 \(vm.apps.count) 款 · 关联 \(ByteFmt.compact(vm.totalAllRemnantsBytes))",
+                                   "\(vm.apps.count) apps · Assoc \(ByteFmt.compact(vm.totalAllRemnantsBytes))"))
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Text("总计 \(ByteFmt.compact(vm.totalAllAppsBytes))")
+                            Text(L("总计 \(ByteFmt.compact(vm.totalAllAppsBytes))", "Total \(ByteFmt.compact(vm.totalAllAppsBytes))"))
                                 .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                                 .foregroundStyle(.primary)
                         }
@@ -773,7 +805,7 @@ struct AppUninstallerView: View {
                 if vm.isScanning {
                     VStack(spacing: 10) {
                         ProgressView().controlSize(.small)
-                        Text("正在全链路检索 17 类关联目录与工作区…")
+                        Text(L("正在全链路检索关联目录与工作区…", "Scanning app bundles, containers & workspaces…"))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -789,7 +821,8 @@ struct AppUninstallerView: View {
                                         Text(app.name)
                                             .font(.system(size: 12.5, weight: sel ? .semibold : .medium))
                                             .lineLimit(1)
-                                        Text("本体 \(ByteFmt.compact(app.appSizeBytes)) · 关联 \(ByteFmt.compact(app.associatedTotalBytes))")
+                                        Text(L("本体 \(ByteFmt.compact(app.appSizeBytes)) · 关联 \(ByteFmt.compact(app.associatedTotalBytes))",
+                                               "App \(ByteFmt.compact(app.appSizeBytes)) · Data \(ByteFmt.compact(app.associatedTotalBytes))"))
                                             .font(.system(size: 10))
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
@@ -822,69 +855,53 @@ struct AppUninstallerView: View {
                             Text("✓ \(note)").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.green)
                                 .padding(10).background(RoundedRectangle(cornerRadius: 9).fill(Color.green.opacity(0.1)))
                         }
-                        if vm.needsFullDiskAccess {
+                        if vm.needsFullDiskAccess && !hideFDATip {
                             HStack(spacing: 8) {
                                 Image(systemName: "lock.shield").font(.system(size: 12)).foregroundStyle(.orange)
-                                Text("部分沙盒容器（如微信 / 企业微信聊天数据）受 macOS 隐私保护，授权完全磁盘访问后可显示完整真实体积")
+                                Text(L("部分沙盒容器（如微信 / 企业微信聊天数据）受 macOS 隐私保护，授权完全磁盘访问后可显示完整真实体积",
+                                       "Some sandbox containers require Full Disk Access to display complete physical footprint"))
                                     .font(.system(size: 11)).foregroundStyle(.secondary)
                                 Spacer()
-                                Button("授权…") {
+                                Button(L("授权…", "Authorize…")) {
                                     if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
                                         NSWorkspace.shared.open(u)
                                     }
                                 }.controlSize(.mini).fixedSize()
+                                Button(action: { hideFDATip = true }) {
+                                    Image(systemName: "xmark").font(.system(size: 9.5, weight: .bold)).foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(L("关闭提示", "Dismiss"))
                             }
                             .padding(.horizontal, 11).padding(.vertical, 7)
                             .background(RoundedRectangle(cornerRadius: 9).fill(Color.orange.opacity(0.08)))
                         }
 
-                        HStack(spacing: 14) {
-                            Image(nsImage: app.icon).resizable().frame(width: 52, height: 52)
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 8) {
-                                    Text(app.name)
-                                        .font(.system(size: 18, weight: .semibold))
-                                        .lineLimit(1)
-                                        .layoutPriority(1)
-                                    let shortVer = app.version.count > 16 ? String(app.version.prefix(14)) + "…" : app.version
-                                    Text("v\(shortVer)")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(Color.primary.opacity(0.06)))
-                                        .fixedSize()
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 14) {
+                                appHeaderIdentity(app)
+                                Spacer(minLength: 8)
+                                appHeaderActionButtons(app)
+                            }
+                            VStack(alignment: .leading, spacing: 10) {
+                                appHeaderIdentity(app)
+                                HStack {
+                                    Spacer()
+                                    appHeaderActionButtons(app)
                                 }
-                                Text(app.bundleId.isEmpty ? app.appURL.path : "\(app.bundleId) · \(app.appURL.path)")
-                                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
                             }
-                            Spacer()
-                            let cleanBytes = vm.selectedCleanTotalBytes(for: app)
-                            let hasAnyChecked = !vm.checkedRemnantPaths.isEmpty || !vm.checkedSubPaths.isEmpty
-                            Button(cleanBytes > 0 ? "清理已勾选项 (\(ByteFmt.compact(cleanBytes)))" : "仅清理勾选项") {
-                                vm.performRemoval(app: app, includeAppBundle: false) { historyVM.reload() }
-                            }
-                            .fixedSize()
-                            .disabled(!hasAnyChecked)
-
-                            Button(role: .destructive, action: { vm.confirmUninstallApp = app }) {
-                                Text("彻底卸载（移至废纸篓）")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.red)
-                            .fixedSize()
                         }
 
                         HStack(spacing: 12) {
-                            statPill(label: "应用本体大小", val: ByteFmt.string(app.appSizeBytes))
-                            statPill(label: "关联数据与工作区 (\(app.associatedPaths.count) 处)", val: ByteFmt.string(app.associatedTotalBytes))
-                            statPill(label: "合计真实总占用", val: ByteFmt.string(app.totalFootprintBytes))
+                            statPill(label: L("应用本体大小", "App Bundle Size"), val: ByteFmt.string(app.appSizeBytes))
+                            statPill(label: L("关联数据与工作区 (\(app.associatedPaths.count) 处)", "Associated Data (\(app.associatedPaths.count))"), val: ByteFmt.string(app.associatedTotalBytes))
+                            statPill(label: L("合计真实总占用", "Total Physical Footprint"), val: ByteFmt.string(app.totalFootprintBytes))
                         }
 
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("全链路关联目录明细（点击任意大目录可逐级向下细分查看可清理缓存、构建产物与依赖）")
+                                Text(L("全链路关联目录明细（点击任意目录可逐级细分查看可清理缓存、构建产物与依赖）",
+                                       "Associated Folders & Vaults (click any folder to drill down into caches, builds & dependencies)"))
                                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -893,7 +910,7 @@ struct AppUninstallerView: View {
                                     if vm.isAutoSlimScanning { ProgressView().controlSize(.mini) }
                                     Image(systemName: "sparkles")
                                         .font(.system(size: 10.5, weight: .semibold))
-                                    Text(vm.isAutoSlimScanning ? "正在深挖子目录…" : "智能勾选可瘦身子项")
+                                    Text(vm.isAutoSlimScanning ? L("正在深挖子目录…", "Scanning…") : L("智能勾选可瘦身子项", "Smart Select Caches"))
                                         .font(.system(size: 11.5, weight: .medium))
                                 }
                             }
@@ -906,7 +923,7 @@ struct AppUninstallerView: View {
                             HStack(spacing: 10) {
                                 Image(systemName: "app.badge.checkmark").foregroundStyle(Color.accentColor)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("应用主程序包 (.app)").font(.system(size: 12.5, weight: .medium))
+                                    Text(L("应用主程序包 (.app)", "Application Bundle (.app)")).font(.system(size: 12.5, weight: .medium))
                                     Text(app.appURL.path).font(.system(size: 10.5)).foregroundStyle(.tertiary)
                                 }
                                 Spacer()
@@ -916,7 +933,10 @@ struct AppUninstallerView: View {
                                     .foregroundStyle(.secondary)
                                 Button(action: { NSWorkspace.shared.selectFile(app.appURL.path, inFileViewerRootedAtPath: "") }) {
                                     Image(systemName: "folder").font(.system(size: 11))
-                                }.buttonStyle(.plain).foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel(L("在访达中定位", "Reveal in Finder"))
                             }
                             .padding(.horizontal, 12).padding(.vertical, 9)
 
@@ -927,7 +947,7 @@ struct AppUninstallerView: View {
 
                                 Divider().padding(.leading, 36)
                                 HStack(spacing: 9) {
-                                    Toggle("", isOn: Binding(
+                                    Toggle(rem.kind, isOn: Binding(
                                         get: { vm.checkedRemnantPaths.contains(rem.id) },
                                         set: { on in
                                             if on {
@@ -952,7 +972,7 @@ struct AppUninstallerView: View {
                                         HStack(spacing: 6) {
                                             Text(rem.kind).font(.system(size: 12, weight: .medium))
                                             if !rem.defaultChecked {
-                                                Text("默认保护")
+                                                Text(L("默认保护", "Protected"))
                                                     .font(.system(size: 9.5, weight: .semibold))
                                                     .foregroundStyle(.orange)
                                                     .padding(.horizontal, 5.5)
@@ -960,7 +980,7 @@ struct AppUninstallerView: View {
                                                     .background(Capsule().fill(Color.orange.opacity(0.13)))
                                             }
                                             if subCheckedCount > 0 {
-                                                Text("已选 \(subCheckedCount) 个子项")
+                                                Text(L("已选 \(subCheckedCount) 个子项", "\(subCheckedCount) sub-items"))
                                                     .font(.system(size: 9.5, weight: .semibold))
                                                     .foregroundStyle(Color.accentColor)
                                                     .padding(.horizontal, 5.5)
@@ -977,14 +997,17 @@ struct AppUninstallerView: View {
                                             .monospacedDigit()
                                             .foregroundStyle(rem.sizeBytes >= 524_288_000 ? Color.orange : .secondary)
                                         if isDir {
-                                            Text(isExp ? "收起细分" : "点击细分")
+                                            Text(isExp ? L("收起细分", "Collapse") : L("点击细分", "Drill Down"))
                                                 .font(.system(size: 9.5))
                                                 .foregroundStyle(.tertiary)
                                         }
                                     }
                                     Button(action: { NSWorkspace.shared.selectFile(rem.url.path, inFileViewerRootedAtPath: "") }) {
                                         Image(systemName: "folder").font(.system(size: 11))
-                                    }.buttonStyle(.plain).foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityLabel(L("在访达中定位", "Reveal in Finder"))
                                 }
                                 .padding(.horizontal, 12).padding(.vertical, 8)
                                 .contentShape(Rectangle())
@@ -1003,19 +1026,79 @@ struct AppUninstallerView: View {
                     .padding(22)
                 }
             } else {
-                Text("选择左侧应用以检视其完整本体与关联占用").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text(L("选择左侧应用以检视其完整本体与关联占用", "Select an app on the left to inspect its bundle and associated data"))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .onAppear { if vm.apps.isEmpty { vm.scanInstalledApps() } }
         .alert(item: $vm.confirmUninstallApp) { target in
             Alert(
-                title: Text("彻底卸载「\(target.name)」？"),
-                message: Text("将自动退出该应用，并把主程序包及勾选的 \(vm.checkedRemnantPaths.count) 处关联数据安全移入废纸篓（需要时可在废纸篓随时放回）。"),
-                primaryButton: .destructive(Text("移至废纸篓")) {
+                title: Text(L("彻底卸载「\(target.name)」？", "Uninstall \"\(target.name)\"?")),
+                message: Text(L("将自动退出该应用，并把主程序包及勾选的关联数据安全移入废纸篓（需要时可在废纸篓随时放回）。",
+                                "Quits the app and moves its .app bundle plus checked associated items to Trash (restorable anytime).")),
+                primaryButton: .destructive(Text(L("移至废纸篓", "Move to Trash"))) {
                     vm.performRemoval(app: target, includeAppBundle: true) { historyVM.reload() }
                 },
-                secondaryButton: .cancel(Text("取消"))
+                secondaryButton: .cancel(Text(L("取消", "Cancel")))
             )
+        }
+        .alert(item: $vm.confirmSlimApp) { target in
+            let bytes = vm.selectedCleanTotalBytes(for: target)
+            let cnt = vm.checkedRemnantPaths.count + vm.checkedSubPaths.count
+            return Alert(
+                title: Text(L("清理「\(target.name)」已勾选的关联项？", "Clean Selected Items for \"\(target.name)\"?")),
+                message: Text(L("保留应用本体，仅将已勾选的 \(cnt) 项关联目录/子项（约 \(ByteFmt.string(bytes))）安全移至废纸篓。",
+                                "Keeps the app installed and moves \(cnt) selected associated items (~\(ByteFmt.string(bytes))) to Trash.")),
+                primaryButton: .destructive(Text(L("移至废纸篓", "Move to Trash"))) {
+                    vm.performRemoval(app: target, includeAppBundle: false) { historyVM.reload() }
+                },
+                secondaryButton: .cancel(Text(L("取消", "Cancel")))
+            )
+        }
+    }
+
+    private func appHeaderIdentity(_ app: InstalledAppBundle) -> some View {
+        HStack(spacing: 14) {
+            Image(nsImage: app.icon).resizable().frame(width: 52, height: 52)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(app.name)
+                        .font(.system(size: 18, weight: .semibold))
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                    let shortVer = app.version.count > 16 ? String(app.version.prefix(14)) + "…" : app.version
+                    Text("v\(shortVer)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+                        .fixedSize()
+                }
+                Text(app.bundleId.isEmpty ? app.appURL.path : "\(app.bundleId) · \(app.appURL.path)")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+    }
+
+    private func appHeaderActionButtons(_ app: InstalledAppBundle) -> some View {
+        let cleanBytes = vm.selectedCleanTotalBytes(for: app)
+        let hasAnyChecked = !vm.checkedRemnantPaths.isEmpty || !vm.checkedSubPaths.isEmpty
+        return HStack(spacing: 8) {
+            Button(cleanBytes > 0 ? L("清理已勾选项 (\(ByteFmt.compact(cleanBytes)))", "Clean Selected (\(ByteFmt.compact(cleanBytes)))") : L("仅清理勾选项", "Clean Selected")) {
+                vm.confirmSlimApp = app
+            }
+            .fixedSize()
+            .disabled(!hasAnyChecked)
+
+            Button(role: .destructive, action: { vm.confirmUninstallApp = app }) {
+                Text(L("彻底卸载（移至废纸篓）", "Uninstall (Trash)"))
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
+            .fixedSize()
         }
     }
 

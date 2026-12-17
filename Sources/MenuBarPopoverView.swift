@@ -78,13 +78,23 @@ enum StatusBarIconRenderer {
 
 struct QuickStorageBucket: Identifiable {
     let id: String
-    let title: String
     let icon: String
     let color: Color
     let url: URL?
     let sizeBytes: Int64
     let isTrash: Bool
     let jumpTab: MainNavTab?
+
+    var localizedTitle: String {
+        switch id {
+        case "downloads": return L("下载目录 (~/Downloads)", "Downloads (~/Downloads)")
+        case "caches": return L("用户缓存 (~/Library/Caches)", "User Caches (~/Library/Caches)")
+        case "lib_sup": return L("应用数据 (Application Support)", "App Support (Library)")
+        case "docs": return L("文稿目录 (~/Documents)", "Documents (~/Documents)")
+        case "trash": return L("废纸篓 (~/.Trash)", "Trash (~/.Trash)")
+        default: return id
+        }
+    }
 }
 
 final class StorageQuickSnapshotCache: ObservableObject {
@@ -102,18 +112,18 @@ final class StorageQuickSnapshotCache: ObservableObject {
 
         workQueue.async { [weak self] in
             let home = FileManager.default.homeDirectoryForCurrentUser
-            let targets: [(String, String, String, Color, URL, Int, Bool, MainNavTab?)] = [
-                ("downloads", "下载目录 (~/Downloads)", "arrow.down.circle.fill", .cyan, home.appendingPathComponent("Downloads"), 5, false, .spaceLens),
-                ("caches", "用户缓存 (~/Library/Caches)", "sparkles", .orange, home.appendingPathComponent("Library/Caches"), 4, false, .smartClean),
-                ("lib_sup", "应用数据 (Application Support)", "folder.fill.badge.gearshape", .blue, home.appendingPathComponent("Library/Application Support"), 4, false, .uninstaller),
-                ("docs", "文稿目录 (~/Documents)", "doc.fill", .teal, home.appendingPathComponent("Documents"), 4, false, .spaceLens),
-                ("trash", "废纸篓 (~/.Trash)", "trash.fill", .secondary, home.appendingPathComponent(".Trash"), 4, true, .smartClean)
+            let targets: [(String, String, Color, URL, Int, Bool, MainNavTab?)] = [
+                ("downloads", "arrow.down.circle.fill", .cyan, home.appendingPathComponent("Downloads"), 5, false, .spaceLens),
+                ("caches", "sparkles", .orange, home.appendingPathComponent("Library/Caches"), 4, false, .smartClean),
+                ("lib_sup", "folder.fill.badge.gearshape", .blue, home.appendingPathComponent("Library/Application Support"), 4, false, .uninstaller),
+                ("docs", "doc.fill", .teal, home.appendingPathComponent("Documents"), 4, false, .spaceLens),
+                ("trash", "trash.fill", .secondary, home.appendingPathComponent(".Trash"), 4, true, .smartClean)
             ]
             var built: [QuickStorageBucket] = []
-            for (bid, title, icon, tint, url, depth, isTrash, tab) in targets {
+            for (bid, icon, tint, url, depth, isTrash, tab) in targets {
                 let sz = FastDiskSizer.physicalSize(of: url, maxDepth: depth)
                 if sz > 0 || isTrash {
-                    built.append(QuickStorageBucket(id: bid, title: title, icon: icon, color: tint, url: url, sizeBytes: sz, isTrash: isTrash, jumpTab: tab))
+                    built.append(QuickStorageBucket(id: bid, icon: icon, color: tint, url: url, sizeBytes: sz, isTrash: isTrash, jumpTab: tab))
                 }
             }
             built.sort { $0.sizeBytes > $1.sizeBytes }
@@ -125,11 +135,35 @@ final class StorageQuickSnapshotCache: ObservableObject {
         }
     }
 
-    func emptyTrashNow(onDone: @escaping () -> Void) {
+    func confirmAndEmptyTrash(sizeBytes: Int64, onDone: @escaping () -> Void) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("确定要永久清空废纸篓吗？", "Permanently Empty Trash?")
+        alert.informativeText = L("将永久删除废纸篓中的项目（约 \(ByteFmt.compact(sizeBytes))），此操作不可撤销。",
+                                  "Items in Trash (~\(ByteFmt.compact(sizeBytes))) will be permanently deleted. This action cannot be undone.")
+        alert.addButton(withTitle: L("清空废纸篓", "Empty Trash"))
+        alert.addButton(withTitle: L("取消", "Cancel"))
+        alert.buttons.first?.hasDestructiveAction = true
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
         let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")
         workQueue.async { [weak self] in
+            var st = stat()
+            guard lstat(trash.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR, st.st_uid == getuid() else {
+                DispatchQueue.main.async { onDone() }
+                return
+            }
             if let items = try? FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil) {
-                for u in items { try? FileManager.default.removeItem(at: u) }
+                for u in items {
+                    var cst = stat()
+                    guard lstat(u.path, &cst) == 0, cst.st_uid == getuid() else { continue }
+                    if (cst.st_mode & S_IFMT) == S_IFLNK {
+                        Darwin.unlink(u.path)
+                    } else {
+                        try? FileManager.default.removeItem(at: u)
+                    }
+                }
             }
             DispatchQueue.main.async {
                 onDone()
@@ -153,6 +187,7 @@ final class MenuPanelHoverState: ObservableObject {
 }
 
 struct MenuBarPopoverView: View {
+    @ObservedObject private var lang = AppLanguageManager.shared
     @ObservedObject var monitor = SystemMonitorEngine.shared
     @ObservedObject var sentinel = MemorySentinelEngine.shared
     @ObservedObject var netEngine = NetworkSpeedEngine.shared
@@ -170,18 +205,14 @@ struct MenuBarPopoverView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Image(systemName: "shield.lefthalf.filled")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
-                Text("内存守护")
+                Text(L("内存守护", "Memory Guard"))
                     .font(.system(size: 12.5, weight: .semibold))
-                    .fixedSize()
-                Text("Memory Guard")
-                    .font(.system(size: 10.5, weight: .regular))
-                    .foregroundStyle(.tertiary)
                     .lineLimit(1)
-                    .truncationMode(.tail)
+                    .fixedSize()
                 Spacer(minLength: 4)
                 Text("↓ \(netEngine.formattedMenuBarShort(netEngine.downloadBytesPerSec)) · ↑ \(netEngine.formattedMenuBarShort(netEngine.uploadBytesPerSec))")
                     .font(.system(size: 10.5, weight: .medium, design: .rounded))
@@ -208,7 +239,7 @@ struct MenuBarPopoverView: View {
 
             Button(action: { onOpenMainApp(.dashboard) }) {
                 HStack {
-                    Text("打开内存守护 · Open Memory Guard…")
+                    Text(L("打开内存守护…", "Open Memory Guard…"))
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(.primary)
                     Spacer()
@@ -228,7 +259,7 @@ struct MenuBarPopoverView: View {
             .onHover { ui.footerHovered = $0 }
         }
         .padding(13)
-        .frame(width: 326)
+        .frame(width: 352)
         .background(
             ZStack {
                 VisualEffectBackdrop(material: .popover, blendingMode: .behindWindow, cornerRadius: 18)
@@ -314,14 +345,16 @@ struct MenuBarPopoverView: View {
                     Image(systemName: "internaldrive.fill")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(titleCol)
-                    Text("储存空间")
+                    Text(L("储存空间", "Storage"))
                         .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
                         .foregroundStyle(titleCol)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Spacer(minLength: 2)
                     pillAction(
                         label: cleanVM.isInFlightSession
-                            ? (cleanVM.stage == .paused ? "已暂停" : "\(Int(round(cleanVM.cleanProgress * 100)))%")
-                            : (historyVM.isRunningClean ? "清理中" : "清理"),
+                            ? (cleanVM.stage == .paused ? L("已暂停", "Paused") : "\(Int(round(cleanVM.cleanProgress * 100)))%")
+                            : (historyVM.isRunningClean ? L("清理中", "Wait…") : L("清理", "Clean")),
                         hovered: ui.diskActionHovered,
                         disabled: historyVM.isRunningClean && !cleanVM.isInFlightSession,
                         action: {
@@ -358,15 +391,15 @@ struct MenuBarPopoverView: View {
 
     private var storageStatusSubtitle: String {
         if cleanVM.isInFlightSession {
-            return cleanVM.stage == .paused ? "深度清理已暂停 · 点击查看" : "深度清理进行中 · 点击查看"
+            return cleanVM.stage == .paused ? L("深度清理已暂停 · 点击查看", "Clean paused · View") : L("深度清理进行中 · 点击查看", "Cleaning · View")
         }
-        if historyVM.isRunningClean { return "正在自动清理释放空间…" }
+        if historyVM.isRunningClean { return L("正在自动清理释放空间…", "Auto-cleaning caches…") }
         if historyVM.disk.availableBytes < historyVM.guardCfg.thresholdBytes {
-            if !historyVM.guardCfg.enabled { return "可用空间（守护已暂停）" }
-            if historyVM.guardCfg.isCircuitOpen { return "无可清缓存 · 休眠 \(historyVM.guardCfg.circuitRemainingMin)m" }
-            if historyVM.guardCfg.cooldownRemainingMin > 0 { return "已清理 · 冷却 \(historyVM.guardCfg.cooldownRemainingMin)m" }
+            if !historyVM.guardCfg.enabled { return L("可用空间（守护已暂停）", "Available (Guard Paused)") }
+            if historyVM.guardCfg.isCircuitOpen { return L("无可清缓存 · 休眠 \(historyVM.guardCfg.circuitRemainingMin)m", "Snoozed \(historyVM.guardCfg.circuitRemainingMin)m") }
+            if historyVM.guardCfg.cooldownRemainingMin > 0 { return L("已清理 · 冷却 \(historyVM.guardCfg.cooldownRemainingMin)m", "Cooldown \(historyVM.guardCfg.cooldownRemainingMin)m") }
         }
-        return "可用空间"
+        return L("可用空间", "Available")
     }
 
     private var memoryPod: some View {
@@ -384,12 +417,14 @@ struct MenuBarPopoverView: View {
                     Image(systemName: "memorychip")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(titleCol)
-                    Text("内存")
+                    Text(L("内存", "Memory"))
                         .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
                         .foregroundStyle(titleCol)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     Spacer(minLength: 2)
                     pillAction(
-                        label: monitor.isReclaimingMemory ? "释放中" : "释放",
+                        label: monitor.isReclaimingMemory ? L("释放中", "Wait…") : L("释放", "Free"),
                         hovered: ui.memActionHovered,
                         disabled: monitor.isReclaimingMemory,
                         action: { monitor.reclaimInactiveMemory() }
@@ -403,7 +438,7 @@ struct MenuBarPopoverView: View {
                     .foregroundStyle(.primary)
 
                 HStack(spacing: 4) {
-                    Text("压力 \(monitor.memory.pressurePercent)%")
+                    Text(L("压力 \(monitor.memory.pressurePercent)%", "Pressure \(monitor.memory.pressurePercent)%"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary.opacity(0.75))
                     Spacer(minLength: 2)
@@ -422,10 +457,10 @@ extension MenuBarPopoverView {
     var defaultProcessAndNetworkSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                tabChip(title: "高占用进程", active: !ui.showNetworkTab) {
+                tabChip(title: L("高占用进程", "Top Processes"), active: !ui.showNetworkTab) {
                     ui.showNetworkTab = false
                 }
-                tabChip(title: "实时网速", active: ui.showNetworkTab) {
+                tabChip(title: L("实时网速", "Live Network"), active: ui.showNetworkTab) {
                     ui.showNetworkTab = true
                     netEngine.beginDetailSampling()
                 }
@@ -470,28 +505,28 @@ extension MenuBarPopoverView {
     var memoryDetailSection: some View {
         let mem = monitor.memory
         let total = Double(max(1, mem.totalBytes))
-        let barW: CGFloat = 268.0
+        let barW: CGFloat = 290.0
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("内存深度透视 · 共 \(ByteFmt.compact(mem.totalBytes))")
+                Text(L("内存深度透视 · 共 \(ByteFmt.compact(mem.totalBytes))", "Memory Inspector · \(ByteFmt.compact(mem.totalBytes)) Total"))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("返回列表") { ui.activeInspector = nil }
+                Button(L("返回列表", "Back")) { ui.activeInspector = nil }
                     .buttonStyle(.plain)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(Color.accentColor)
             }
-            .frame(height: 22)
+            .frame(minHeight: 22)
             .padding(.horizontal, 3)
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(spacing: 1.5) {
-                        Rectangle().fill(Color.blue).frame(width: max(4, barW * Double(mem.activeBytes) / total))
-                        Rectangle().fill(Color.cyan).frame(width: max(4, barW * Double(mem.wiredBytes) / total))
-                        Rectangle().fill(Color.indigo).frame(width: max(4, barW * Double(mem.compressedBytes) / total))
-                        Rectangle().fill(Color.secondary.opacity(0.38)).frame(width: max(4, barW * Double(mem.cachedFilesBytes) / total))
+                        Rectangle().fill(Color.blue).frame(width: max(4, (barW - 6) * Double(mem.activeBytes) / total))
+                        Rectangle().fill(Color.cyan).frame(width: max(4, (barW - 6) * Double(mem.wiredBytes) / total))
+                        Rectangle().fill(Color.indigo).frame(width: max(4, (barW - 6) * Double(mem.compressedBytes) / total))
+                        Rectangle().fill(Color.secondary.opacity(0.38)).frame(width: max(4, (barW - 6) * Double(mem.cachedFilesBytes) / total))
                         Spacer(minLength: 0)
                     }
                     .frame(width: barW, height: 6.5)
@@ -500,27 +535,27 @@ extension MenuBarPopoverView {
 
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 4) {
-                            memLegendDot(color: .blue, label: "活跃内存", val: ByteFmt.compact(mem.activeBytes))
-                            memLegendDot(color: .indigo, label: "被压缩", val: ByteFmt.compact(mem.compressedBytes))
+                            memLegendDot(color: .blue, label: L("活跃内存", "Active"), val: ByteFmt.compact(mem.activeBytes))
+                            memLegendDot(color: .indigo, label: L("被压缩", "Compressed"), val: ByteFmt.compact(mem.compressedBytes))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                         VStack(alignment: .leading, spacing: 4) {
-                            memLegendDot(color: .cyan, label: "联动内存", val: ByteFmt.compact(mem.wiredBytes))
-                            memLegendDot(color: .secondary.opacity(0.5), label: "可回收缓存", val: ByteFmt.compact(mem.cachedFilesBytes))
+                            memLegendDot(color: .cyan, label: L("联动内存", "Wired"), val: ByteFmt.compact(mem.wiredBytes))
+                            memLegendDot(color: .secondary.opacity(0.5), label: L("可回收缓存", "Purgeable"), val: ByteFmt.compact(mem.cachedFilesBytes))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
                     HStack(spacing: 7) {
                         miniDiagTile(
-                            title: "内存压力 \(mem.pressurePercent)%",
-                            sub: mem.pressurePercent >= 65 ? "负载偏高，建议释放" : "Mac 可流畅处理任务",
+                            title: L("内存压力 \(mem.pressurePercent)%", "Pressure \(mem.pressurePercent)%"),
+                            sub: mem.pressurePercent >= 65 ? L("负载偏高，建议释放", "High load — reclaim advised") : L("Mac 可流畅处理任务", "Healthy memory headroom"),
                             warn: mem.pressurePercent >= 65
                         )
                         miniDiagTile(
-                            title: "交换区 \(ByteFmt.compact(mem.swapUsedBytes))",
-                            sub: "磁盘虚拟内存占用",
+                            title: L("交换区 \(ByteFmt.compact(mem.swapUsedBytes))", "Swap \(ByteFmt.compact(mem.swapUsedBytes))"),
+                            sub: L("磁盘虚拟内存占用", "SSD virtual memory used"),
                             warn: mem.swapUsedBytes > 6_442_450_944
                         )
                     }
@@ -529,7 +564,7 @@ extension MenuBarPopoverView {
 
                     HStack(spacing: 8) {
                         Button(action: { onOpenMainApp(.dashboard) }) {
-                            Label("全部进程", systemImage: "arrow.up.right.square")
+                            Label(L("全部进程", "All Processes"), systemImage: "arrow.up.right.square")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(Color.accentColor)
                         }
@@ -541,7 +576,7 @@ extension MenuBarPopoverView {
                                 MemorySentinelEngine.shared.prepareFocusShield(profile: .aiCoding)
                             }
                         }) {
-                            Label("专注清场", systemImage: "wand.and.stars")
+                            Label(L("专注清场", "Focus Shield"), systemImage: "wand.and.stars")
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(Color.accentColor)
                                 .padding(.horizontal, 6.5)
@@ -552,7 +587,7 @@ extension MenuBarPopoverView {
 
                         Spacer()
                         Button(action: { onOpenMainApp(.performance) }) {
-                            Text("启动项")
+                            Text(L("启动项", "Startup"))
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                         }
@@ -575,25 +610,25 @@ extension MenuBarPopoverView {
                 Image(systemName: "lock.shield.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
-                Text("首次启用 · 本地遥测授权")
+                Text(L("首次启用 · 本地遥测授权", "First Use · Local Telemetry"))
                     .font(.system(size: 11.5, weight: .semibold))
                 Spacer()
-                Text("纯本机 · 0上传")
+                Text(L("纯本机 · 0上传", "On-Device · 0 Upload"))
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(.secondary)
             }
 
             ProminentConsentCheckbox(
                 isChecked: sentinel.draftConsentChecked,
-                title: "勾选同意开启本地内存与进程行为遥测",
-                subtitle: "识别死循环与无窗驻留，可随时在偏好设置关闭",
+                title: L("勾选同意开启本地内存与进程行为遥测", "Consent to local memory & process telemetry"),
+                subtitle: L("识别死循环与无窗驻留，可随时在偏好设置关闭", "Detects spin-leaks & headless bloat; toggle anytime in Settings"),
                 compact: true,
                 onToggle: { sentinel.draftConsentChecked.toggle() }
             )
 
             HStack(spacing: 6) {
                 Button(action: { sentinel.confirmTelemetryOnboarding(granted: false) }) {
-                    Text("暂不开启")
+                    Text(L("暂不开启", "Not Now"))
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
@@ -608,7 +643,7 @@ extension MenuBarPopoverView {
                         sentinel.showTelemetryConsentSheet = true
                     }
                 }) {
-                    Text("说明…")
+                    Text(L("说明…", "Details…"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                 }
@@ -617,7 +652,7 @@ extension MenuBarPopoverView {
                 Spacer()
 
                 Button(action: { sentinel.confirmTelemetryOnboarding(granted: true) }) {
-                    Text("同意启用")
+                    Text(L("同意启用", "Agree & Enable"))
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(sentinel.draftConsentChecked ? Color.white : Color.secondary)
                         .padding(.horizontal, 10)
@@ -716,7 +751,7 @@ extension MenuBarPopoverView {
                         .foregroundStyle(.tertiary)
 
                     Button(action: { monitor.quitApp(app, force: force) }) {
-                        Text(force ? "强退" : "关闭")
+                        Text(force ? L("强退", "Force") : L("关闭", "Quit"))
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(force ? Color.white : .primary)
                             .padding(.horizontal, 8)
@@ -765,16 +800,19 @@ extension MenuBarPopoverView {
                         AIProcessAdvisor.shared.inspectApp(app)
                     }
                 } label: {
-                    Label("✦ 问问 AI：进程作用与关闭影响", systemImage: "sparkles")
+                    Label(L("✦ 问问 AI：进程作用与关闭影响", "✦ Ask AI: Role & Quit Impact"), systemImage: "sparkles")
                 }
                 if app.canTerminate {
                     Divider()
                     Button(role: .destructive) {
                         monitor.quitApp(app, force: force)
                     } label: {
-                        Label(force ? "强制退出 \(app.name)" : "关闭 \(app.name)", systemImage: "xmark.circle")
+                        Label(force ? L("强制退出 \(app.name)", "Force Quit \(app.name)") : L("关闭 \(app.name)", "Quit \(app.name)"), systemImage: "xmark.circle")
                     }
                 }
+            }
+            .accessibilityAction(named: L("关闭 \(app.name)", "Quit \(app.name)")) {
+                if app.canTerminate { monitor.quitApp(app, force: force) }
             }
 
             if isExpanded {
@@ -796,7 +834,7 @@ extension MenuBarPopoverView {
                                 .foregroundStyle(.tertiary)
                             if sub.canTerminate {
                                 Button(action: { monitor.quitSingleProcess(sub, force: subForce) }) {
-                                    Text(subForce ? "强杀" : "结束")
+                                    Text(subForce ? L("强杀", "Kill") : L("结束", "Stop"))
                                         .font(.system(size: 10, weight: .medium))
                                         .foregroundStyle(subForce ? Color.white : .secondary)
                                         .padding(.horizontal, 6)
@@ -816,7 +854,7 @@ extension MenuBarPopoverView {
                                     AIProcessAdvisor.shared.inspectSubProcess(sub, parentName: app.name)
                                 }
                             } label: {
-                                Label("✦ 问问 AI：子进程作用与关闭影响", systemImage: "sparkles")
+                                Label(L("✦ 问问 AI：子进程作用与关闭影响", "✦ Ask AI: Subprocess Role & Impact"), systemImage: "sparkles")
                             }
                         }
                     }
@@ -844,12 +882,13 @@ extension MenuBarPopoverView {
         let items = netEngine.activeAppsBySpeed.isEmpty ? netEngine.topAppsByTotal : netEngine.activeAppsBySpeed
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text("本次累计 ↓ \(ByteFmt.compact(Int64(netEngine.sessionDownloadTotal))) · ↑ \(ByteFmt.compact(Int64(netEngine.sessionUploadTotal)))")
+                Text(L("本次累计 ↓ \(ByteFmt.compact(Int64(netEngine.sessionDownloadTotal))) · ↑ \(ByteFmt.compact(Int64(netEngine.sessionUploadTotal)))",
+                       "Session ↓ \(ByteFmt.compact(Int64(netEngine.sessionDownloadTotal))) · ↑ \(ByteFmt.compact(Int64(netEngine.sessionUploadTotal)))"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 Spacer()
-                Button("清零") { netEngine.resetTrafficCounters() }
+                Button(L("清零", "Reset")) { netEngine.resetTrafficCounters() }
                     .buttonStyle(.plain)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(Color.accentColor)
@@ -859,10 +898,10 @@ extension MenuBarPopoverView {
 
             if items.isEmpty {
                 VStack(spacing: 6) {
-                    Text("正在按需采样进程实时网络流量…")
+                    Text(L("正在按需采样进程实时网络流量…", "Sampling live per-process network traffic…"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
-                    Text("无后台常驻 nettop，仅展开此页时轻量采样")
+                    Text(L("无后台常驻 nettop，仅展开此页时轻量采样", "Zero background nettop overhead — sampled on demand"))
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                 }
@@ -879,11 +918,11 @@ extension MenuBarPopoverView {
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         VStack(alignment: .trailing, spacing: 1) {
-                            Text(item.speedBytesPerSec >= 64 ? netEngine.formattedMenuBarShort(item.speedBytesPerSec) : "空闲")
+                            Text(item.speedBytesPerSec >= 64 ? netEngine.formattedMenuBarShort(item.speedBytesPerSec) : L("空闲", "Idle"))
                                 .font(.system(size: 11.5, weight: .medium, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(item.speedBytesPerSec >= 64 ? .primary : .tertiary)
-                            Text("累计 \(ByteFmt.compact(Int64(item.totalBytes)))")
+                            Text(L("累计 \(ByteFmt.compact(Int64(item.totalBytes)))", "Total \(ByteFmt.compact(Int64(item.totalBytes)))"))
                                 .font(.system(size: 9.5))
                                 .monospacedDigit()
                                 .foregroundStyle(.tertiary)
@@ -916,19 +955,20 @@ extension MenuBarPopoverView {
         let d = historyVM.disk
         let list = bucketCache.buckets
         let maxB = max(1, list.first?.sizeBytes ?? 1)
-        let barW: CGFloat = 216.0
+        let barW: CGFloat = 224.0
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Macintosh HD · 已用 \(ByteFmt.compact(d.usedBytes)) / \(ByteFmt.compact(d.totalBytes))")
+                Text(L("Macintosh HD · 已用 \(ByteFmt.compact(d.usedBytes)) / \(ByteFmt.compact(d.totalBytes))",
+                       "Macintosh HD · \(ByteFmt.compact(d.usedBytes)) / \(ByteFmt.compact(d.totalBytes)) Used"))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("返回列表") { ui.activeInspector = nil }
+                Button(L("返回列表", "Back")) { ui.activeInspector = nil }
                     .buttonStyle(.plain)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(Color.accentColor)
             }
-            .frame(height: 22)
+            .frame(minHeight: 22)
             .padding(.horizontal, 3)
 
             VStack(alignment: .leading, spacing: 7) {
@@ -937,13 +977,13 @@ extension MenuBarPopoverView {
                         .fill(historyVM.guardCfg.enabled ? Color.green : Color.secondary)
                         .frame(width: 6.5, height: 6.5)
                     Text(historyVM.guardCfg.enabled
-                         ? String(format: "自动守护 < %.1f GB · 0 MB 常驻", historyVM.guardCfg.thresholdGB)
-                         : "低空间自动守护已暂停")
+                         ? String(format: L("自动守护 < %.1f GB · 0 MB 常驻", "Auto-Guard < %.1f GB · 0 MB RAM"), historyVM.guardCfg.thresholdGB)
+                         : L("低空间自动守护已暂停", "Low-Space Auto-Guard Paused"))
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.primary)
                     Spacer()
                     if let latest = historyVM.records.first, latest.deltaBytes > 0 {
-                        Text("上次 \(ByteFmt.string(latest.deltaBytes, signed: true))")
+                        Text(L("上次 \(ByteFmt.string(latest.deltaBytes, signed: true))", "Last \(ByteFmt.string(latest.deltaBytes, signed: true))"))
                             .font(.system(size: 10, weight: .semibold, design: .rounded))
                             .foregroundStyle(Color.green)
                     }
@@ -954,7 +994,7 @@ extension MenuBarPopoverView {
 
                 ScrollView(.vertical, showsIndicators: false) {
                     if list.isEmpty {
-                        Text("正在读取空间快照…")
+                        Text(L("正在读取空间快照…", "Loading storage snapshot…"))
                             .font(.system(size: 11))
                             .foregroundStyle(.tertiary)
                             .frame(maxWidth: .infinity)
@@ -970,7 +1010,7 @@ extension MenuBarPopoverView {
                                     .frame(width: 16)
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack {
-                                        Text(b.title)
+                                        Text(b.localizedTitle)
                                             .font(.system(size: 11, weight: .medium))
                                             .lineLimit(1)
                                         Spacer(minLength: 4)
@@ -986,8 +1026,8 @@ extension MenuBarPopoverView {
                                 }
 
                                 if b.isTrash && b.sizeBytes > 0 {
-                                    Button("清空") {
-                                        bucketCache.emptyTrashNow { historyVM.reload() }
+                                    Button(L("清空", "Empty")) {
+                                        bucketCache.confirmAndEmptyTrash(sizeBytes: b.sizeBytes) { historyVM.reload() }
                                     }
                                     .buttonStyle(.plain)
                                     .font(.system(size: 10, weight: .medium))
@@ -995,6 +1035,7 @@ extension MenuBarPopoverView {
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .background(Capsule().fill(Color.red.opacity(0.12)))
+                                    .fixedSize()
                                 } else if let u = b.url {
                                     Button(action: { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: u.path) }) {
                                         Image(systemName: "folder")
@@ -1002,6 +1043,7 @@ extension MenuBarPopoverView {
                                             .foregroundStyle(.tertiary)
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel(L("在访达中显示", "Reveal in Finder"))
                                 }
                             }
                             .padding(.horizontal, 5)
@@ -1018,9 +1060,9 @@ extension MenuBarPopoverView {
                 Divider()
 
                 HStack(spacing: 6) {
-                    quickJumpPill(icon: "sparkles", title: "深度清理") { onOpenMainApp(.smartClean) }
-                    quickJumpPill(icon: "waveform.path.ecg", title: "暴增追踪") { onOpenMainApp(.storageSurge) }
-                    quickJumpPill(icon: "chart.pie.fill", title: "空间透镜") { onOpenMainApp(.spaceLens) }
+                    quickJumpPill(icon: "sparkles", title: L("深度清理", "Smart Clean")) { onOpenMainApp(.smartClean) }
+                    quickJumpPill(icon: "waveform.path.ecg", title: L("暴增追踪", "Surge")) { onOpenMainApp(.storageSurge) }
+                    quickJumpPill(icon: "chart.pie.fill", title: L("空间透镜", "Space Lens")) { onOpenMainApp(.spaceLens) }
                 }
             }
             .padding(9)
@@ -1045,7 +1087,7 @@ extension MenuBarPopoverView {
     }
 
     func progressBar(ratio: Double, warn: Bool) -> some View {
-        let trackW: CGFloat = 123.0
+        let trackW: CGFloat = 136.0
         let fillW = max(6.0, trackW * CGFloat(min(1.0, max(0.04, ratio))))
         return ZStack(alignment: .leading) {
             Capsule().fill(Color.primary.opacity(0.08)).frame(width: trackW, height: 4)
@@ -1058,7 +1100,11 @@ extension MenuBarPopoverView {
 }
 
 final class ControlCenterPanel: NSPanel {
+    var onEscape: (() -> Void)?
     override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
+    }
 }
 
 final class MenuBarPanelController: NSObject, NSWindowDelegate {
@@ -1102,17 +1148,27 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         )
         let host = NSHostingView(rootView: rootView)
         let fitting = host.fittingSize
-        let size = NSSize(width: max(326, fitting.width), height: max(410, fitting.height))
+        let size = NSSize(width: max(352, fitting.width), height: max(410, fitting.height))
 
         let btnScreenRect = screenRect(of: button)
         self.lastAnchorButtonRect = btnScreenRect
         self.lastAnchorButton = button
-        let screen = button.window?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let mouseLoc = NSEvent.mouseLocation
+        let fallbackScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens.first
+        let screen = button.window?.screen ?? fallbackScreen
         let vis = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
 
-        var x = btnScreenRect.midX - size.width / 2
-        x = min(max(vis.minX + 6, x), vis.maxX - size.width - 6)
-        let y = btnScreenRect.minY - size.height - 6
+        var x: CGFloat
+        var y: CGFloat
+        if btnScreenRect == .zero || (screen != nil && !screen!.frame.intersects(btnScreenRect)) {
+            x = vis.maxX - size.width - 12
+            y = vis.maxY - size.height - 8
+        } else {
+            x = btnScreenRect.midX - size.width / 2
+            y = btnScreenRect.minY - size.height - 6
+        }
+        x = min(max(vis.minX + 8, x), max(vis.minX + 8, vis.maxX - size.width - 8))
+        y = min(max(vis.minY + 8, y), max(vis.minY + 8, vis.maxY - size.height - 6))
 
         let p = ControlCenterPanel(
             contentRect: NSRect(x: x, y: y, width: size.width, height: size.height),
@@ -1120,6 +1176,7 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
+        p.onEscape = { [weak self] in self?.close() }
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true

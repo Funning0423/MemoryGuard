@@ -11,8 +11,21 @@ enum CleanExecutionStage: Equatable {
 
 struct CleanCategoryStep: Identifiable, Equatable {
     let id: String
-    let shortTitle: String
     let icon: String
+
+    var shortTitle: String {
+        switch id {
+        case "caches", "app_cache": return L("通用缓存", "Caches")
+        case "browsers", "browser": return L("浏览器内核", "Browsers")
+        case "im": return L("即时通讯", "Messaging")
+        case "dev": return L("开发工具", "Dev Tools")
+        case "logs": return L("运行日志", "Logs")
+        case "orphans": return L("卸载残留", "Leftovers")
+        case "ai": return L("AI 模型", "AI Models")
+        case "system": return L("废纸篓/镜像", "System")
+        default: return L("其他缓存", "Other")
+        }
+    }
 }
 
 struct CleanCompletionSummary: Equatable {
@@ -29,12 +42,15 @@ struct CleanCompletionSummary: Equatable {
 }
 
 struct CleanRadarScanStageView: View {
+    @ObservedObject private var lang = AppLanguageManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
         VStack(spacing: 18) {
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { ctx in
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: reduceMotion)) { ctx in
                 let t = ctx.date.timeIntervalSinceReferenceDate
-                let deg = (t * 170.0).truncatingRemainder(dividingBy: 360.0)
-                let pulse = 1.0 + 0.055 * sin(t * 2.4)
+                let deg = reduceMotion ? 0.0 : (t * 170.0).truncatingRemainder(dividingBy: 360.0)
+                let pulse = reduceMotion ? 1.0 : (1.0 + 0.055 * sin(t * 2.4))
 
                 ZStack {
                     Circle()
@@ -72,10 +88,11 @@ struct CleanRadarScanStageView: View {
             }
 
             VStack(spacing: 5) {
-                Text("正在深度扫描可安全释放的空间")
+                Text(L("正在深度扫描可安全释放的空间", "Scanning Safely Reclaimable Storage"))
                     .font(.system(size: 14.5, weight: .semibold))
                     .foregroundStyle(.primary)
-                Text("多层应用缓存 · 即时通讯临时文件 · 开发工具链与卸载残留")
+                Text(L("多层应用缓存 · 即时通讯临时文件 · 开发工具链与卸载残留",
+                       "App caches · Messaging temp files · Developer toolchains & leftovers"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
@@ -85,6 +102,8 @@ struct CleanRadarScanStageView: View {
 }
 
 struct CleanActiveShowcaseView: View {
+    @ObservedObject private var lang = AppLanguageManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let stage: CleanExecutionStage
     let progress: Double
     let processedBytes: Int64
@@ -141,9 +160,9 @@ struct CleanActiveShowcaseView: View {
     }
     private var stageHeadline: String {
         switch stage {
-        case .paused: return "清理已安全暂停"
-        case .stopping: return "正在完成当前文件并保存清理记录…"
-        default: return "正在安全净化存储空间"
+        case .paused: return L("清理已安全暂停", "Cleanup Safely Paused")
+        case .stopping: return L("正在完成当前文件并保存清理记录…", "Finishing current file and saving cleanup log…")
+        default: return L("正在安全净化存储空间", "Safely Purifying Storage Space")
         }
     }
 
@@ -176,8 +195,8 @@ struct CleanActiveShowcaseView: View {
                 .rotationEffect(.degrees(-90))
                 .animation(.easeOut(duration: 0.22), value: clamped)
 
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: isPaused)) { ctx in
-                let deg = (ctx.date.timeIntervalSinceReferenceDate * 210.0).truncatingRemainder(dividingBy: 360.0)
+            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: isPaused || reduceMotion)) { ctx in
+                let deg = reduceMotion ? 0.0 : (ctx.date.timeIntervalSinceReferenceDate * 210.0).truncatingRemainder(dividingBy: 360.0)
                 Circle()
                     .trim(from: 0, to: 0.22)
                     .stroke(
@@ -197,15 +216,20 @@ struct CleanActiveShowcaseView: View {
                 Text(ByteFmt.compact(max(0, processedBytes)))
                     .font(.system(size: 22, weight: .bold, design: .rounded))
                     .monospacedDigit()
-                    .contentTransition(.numericText())
-                    .animation(.easeOut(duration: 0.18), value: processedBytes)
+                    .contentTransition(reduceMotion ? .identity : .numericText())
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: processedBytes)
 
-                Text(isPaused ? "已暂停 · \(pct)%" : (isStopping ? "安全收尾中" : "\(pct)% · 共 \(ByteFmt.compact(targetBytes))"))
+                Text(isPaused
+                     ? L("已暂停 · \(pct)%", "Paused · \(pct)%")
+                     : (isStopping ? L("安全收尾中", "Wrapping up…") : L("\(pct)% · 共 \(ByteFmt.compact(targetBytes))", "\(pct)% · of \(ByteFmt.compact(targetBytes))")))
                     .font(.system(size: 10.5, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(isPaused ? Color.orange : .secondary)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(stageHeadline)
+        .accessibilityValue("\(pct)%, \(ByteFmt.compact(max(0, processedBytes)))")
     }
 
     private var liveSweepingItemCapsule: some View {
@@ -214,7 +238,7 @@ struct CleanActiveShowcaseView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(isPaused ? Color.orange : Color.accentColor)
 
-            Text(currentTitle.isEmpty ? "正在准备清理清单…" : currentTitle)
+            Text(currentTitle.isEmpty ? L("正在准备清理清单…", "Preparing cleanup manifest…") : CleanerTextLocalizer.localizeTitle(currentTitle))
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
@@ -269,7 +293,7 @@ struct CleanActiveShowcaseView: View {
         HStack(spacing: 12) {
             if isPaused {
                 Button(action: onResume) {
-                    Label("继续清理", systemImage: "play.fill")
+                    Label(L("继续清理", "Resume"), systemImage: "play.fill")
                         .font(.system(size: 12.5, weight: .semibold))
                         .padding(.horizontal, 6)
                 }
@@ -277,7 +301,7 @@ struct CleanActiveShowcaseView: View {
                 .controlSize(.regular)
 
                 Button(action: onStopSafely) {
-                    Label("结束并保留已释放空间", systemImage: "checkmark.circle")
+                    Label(L("结束并保留已释放空间", "Finish & Keep Freed Space"), systemImage: "checkmark.circle")
                         .font(.system(size: 12, weight: .medium))
                         .padding(.horizontal, 4)
                 }
@@ -285,7 +309,7 @@ struct CleanActiveShowcaseView: View {
                 .controlSize(.regular)
             } else {
                 Button(action: onPause) {
-                    Label("暂停清理", systemImage: "pause.fill")
+                    Label(L("暂停清理", "Pause"), systemImage: "pause.fill")
                         .font(.system(size: 12, weight: .medium))
                         .padding(.horizontal, 6)
                 }
@@ -294,7 +318,7 @@ struct CleanActiveShowcaseView: View {
                 .disabled(isStopping)
 
                 Button(action: onStopSafely) {
-                    Label("安全结束", systemImage: "stop.fill")
+                    Label(L("安全结束", "Stop Safely"), systemImage: "stop.fill")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 4)
@@ -308,10 +332,10 @@ struct CleanActiveShowcaseView: View {
     }
 
     private var guardrailAssuranceStrip: some View {
-        HStack(spacing: 16) {
-            guardBadge(icon: "checkmark.shield", text: isPaused ? "已挂起于单文件边界（0 磁盘读写）" : "文件级原子暂停，不产生残缺缓存")
-            guardBadge(icon: "rectangle.on.rectangle", text: "切换页面或关闭窗口不会中断")
-            guardBadge(icon: "bolt.shield", text: "防休眠锁与退出拦截保护已启用")
+        HStack(spacing: 14) {
+            guardBadge(icon: "checkmark.shield", text: isPaused ? L("已挂起于单文件边界（0 磁盘读写）", "Suspended at file boundary (0 disk I/O)") : L("文件级原子暂停，不产生残缺缓存", "Atomic file-boundary pause"))
+            guardBadge(icon: "rectangle.on.rectangle", text: L("切换页面或关闭窗口不会中断", "Closing window won't interrupt"))
+            guardBadge(icon: "bolt.shield", text: L("防休眠锁与退出拦截保护已启用", "Sleep-lock & quit guard active"))
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -326,6 +350,8 @@ struct CleanActiveShowcaseView: View {
             Text(text)
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.84)
         }
     }
 }
@@ -336,7 +362,14 @@ final class CompletionBurstAnimator: ObservableObject {
     @Published var rippleScale: CGFloat = 0.86
     @Published var rippleOpacity: Double = 0.44
 
-    func trigger() {
+    func trigger(reduceMotion: Bool = false) {
+        if reduceMotion {
+            ringTrim = 1.0
+            badgeScale = 1.0
+            rippleScale = 1.0
+            rippleOpacity = 0.0
+            return
+        }
         ringTrim = 0.0
         badgeScale = 0.68
         rippleScale = 0.86
@@ -356,6 +389,8 @@ final class CompletionBurstAnimator: ObservableObject {
 }
 
 struct CleanCompletionStageView: View {
+    @ObservedObject private var lang = AppLanguageManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let summary: CleanCompletionSummary
     let isRefreshingInBackground: Bool
     let onFinish: () -> Void
@@ -415,25 +450,28 @@ struct CleanCompletionStageView: View {
                         .monospacedDigit()
                         .foregroundStyle(tint)
                 } else {
-                    Text(summary.wasStoppedEarly ? "清理已安全结束" : "存储空间已完成净化")
+                    Text(summary.wasStoppedEarly ? L("清理已安全结束", "Cleanup Safely Stopped") : L("存储空间已完成净化", "Storage Cleanup Complete"))
                         .font(.system(size: 21, weight: .bold))
                         .foregroundStyle(.primary)
                 }
 
                 Text(summary.wasStoppedEarly
-                     ? "已安全停止于文件边界 · 当前可用空间 \(ByteFmt.string(summary.afterAvailableBytes))"
-                     : "空间净化完成 · 当前可用空间已提升至 \(ByteFmt.string(summary.afterAvailableBytes))")
+                     ? L("已安全停止于文件边界 · 当前可用空间 \(ByteFmt.string(summary.afterAvailableBytes))",
+                         "Stopped cleanly at file boundary · \(ByteFmt.string(summary.afterAvailableBytes)) available")
+                     : L("空间净化完成 · 当前可用空间已提升至 \(ByteFmt.string(summary.afterAvailableBytes))",
+                         "Cleanup complete · Available space increased to \(ByteFmt.string(summary.afterAvailableBytes))"))
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundStyle(.primary)
 
-                Text("本次成功处理 \(summary.cleanedCount) / \(summary.totalRequestedCount) 项缓存与冗余文件 · 已自动记入守护日志")
+                Text(L("本次成功处理 \(summary.cleanedCount) / \(summary.totalRequestedCount) 项缓存与冗余文件 · 已自动记入守护日志",
+                       "Processed \(summary.cleanedCount) of \(summary.totalRequestedCount) items · Recorded in Guard Log"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
 
             HStack(spacing: 12) {
                 Button(action: onFinish) {
-                    Text("完成")
+                    Text(L("完成", "Done"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .padding(.horizontal, 18)
                 }
@@ -441,7 +479,7 @@ struct CleanCompletionStageView: View {
                 .controlSize(.regular)
 
                 Button(action: onOpenHistory) {
-                    Label("查看守护日志", systemImage: "clock.arrow.circlepath")
+                    Label(L("查看守护日志", "View Guard Log"), systemImage: "clock.arrow.circlepath")
                         .font(.system(size: 12, weight: .medium))
                         .padding(.horizontal, 6)
                 }
@@ -453,13 +491,13 @@ struct CleanCompletionStageView: View {
             Spacer(minLength: 16)
 
             if isRefreshingInBackground {
-                Text("后台正在静默刷新剩余可清理清单…")
+                Text(L("后台正在静默刷新剩余可清理清单…", "Refreshing remaining cleanable items in background…"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
             }
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear { anim.trigger() }
+        .onAppear { anim.trigger(reduceMotion: reduceMotion) }
     }
 }

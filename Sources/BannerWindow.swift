@@ -79,8 +79,10 @@ final class BannerViewModel: ObservableObject {
 }
 
 struct MacNotificationBannerView: View {
+    @ObservedObject private var lang = AppLanguageManager.shared
     @ObservedObject var vm: BannerViewModel
     private let brandIcon: NSImage = StatusBarIconRenderer.makeBrandBadgeIcon(size: 40)
+    private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -104,7 +106,7 @@ struct MacNotificationBannerView: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         Spacer(minLength: 4)
-                        Text(vm.isHovered ? "查看记录 ›" : "现在")
+                        Text(vm.isHovered ? L("查看记录 ›", "View Log ›") : L("现在", "Now"))
                             .font(.system(size: 11, weight: vm.isHovered ? .medium : .regular))
                             .foregroundStyle(vm.isHovered ? .secondary : .tertiary)
                             .animation(.easeOut(duration: 0.15), value: vm.isHovered)
@@ -148,6 +150,7 @@ struct MacNotificationBannerView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(L("关闭通知", "Dismiss notification"))
                 .offset(x: -6, y: -6)
                 .transition(.opacity.combined(with: .scale(scale: 0.85)))
             }
@@ -156,7 +159,7 @@ struct MacNotificationBannerView: View {
         .padding(.leading, 10)
         .padding(.trailing, 16)
         .padding(.bottom, 22)
-        .offset(x: vm.isVisible ? 0 : 390)
+        .offset(x: (vm.isVisible || reduceMotion) ? 0 : 390)
         .opacity(vm.isVisible ? 1.0 : 0.0)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.16)) {
@@ -171,6 +174,7 @@ final class BannerPanelController {
     private var vm: BannerViewModel?
 
     func show(title: String, subtitle: String, isAlert: Bool, onOpenHistory: @escaping () -> Void, onDismissOnly: @escaping () -> Void) {
+        closePanel()
         let model = BannerViewModel(
             title: title,
             subtitle: subtitle,
@@ -187,9 +191,12 @@ final class BannerPanelController {
         self.vm = model
 
         let canvasSize = NSSize(width: 370, height: 112)
-        let screen = NSScreen.main ?? NSScreen.screens.first
+        let mouseLoc = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { NSMouseInRect(mouseLoc, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens.first
         let vis = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let origin = NSPoint(x: vis.maxX - canvasSize.width, y: vis.maxY - canvasSize.height - 2)
+        let clampedX = min(max(vis.minX + 8, vis.maxX - canvasSize.width), max(vis.minX + 8, vis.maxX - canvasSize.width))
+        let clampedY = min(max(vis.minY + 8, vis.maxY - canvasSize.height - 2), max(vis.minY + 8, vis.maxY - canvasSize.height))
+        let origin = NSPoint(x: clampedX, y: clampedY)
 
         let p = NSPanel(
             contentRect: NSRect(origin: origin, size: canvasSize),
@@ -217,7 +224,9 @@ final class BannerPanelController {
     }
 
     private func closePanel() {
+        vm?.animateOutAnd {}
         panel?.orderOut(nil)
         panel = nil
+        vm = nil
     }
 }

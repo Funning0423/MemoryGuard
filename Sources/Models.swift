@@ -7,8 +7,15 @@ enum CleanerScriptLocator {
            FileManager.default.fileExists(atPath: bundled) {
             return bundled
         }
-        return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".gemini/config/skills/macos-junk-cleaner/scripts/mac_cleaner.py").path
+        return "/Applications/内存守护.app/Contents/Resources/scripts/mac_cleaner.py"
+    }
+
+    static var gateBinaryPath: String {
+        if let bundled = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("disk_guard_gate").path,
+           FileManager.default.isExecutableFile(atPath: bundled) {
+            return bundled
+        }
+        return "/Applications/内存守护.app/Contents/MacOS/disk_guard_gate"
     }
 }
 
@@ -79,18 +86,18 @@ struct GuardSummaryConfig {
             if parts.count >= 2, let rt = Int64(parts[1]) {
                 retrigger = rt
             }
-            if let stateData = try? Data(contentsOf: stateURL),
-               let st = try? JSONSerialization.jsonObject(with: stateData) as? [String: Any] {
-                if (st["circuit_open"] as? Bool) == true,
-                   let cbUntil = (st["circuit_until_epoch"] as? NSNumber)?.intValue,
-                   cbUntil > nowEp {
-                    cbOpen = true
-                    cbMin = max(1, (cbUntil - nowEp + 59) / 60)
-                }
-                if let cdUntil = (st["cooldown_until_epoch"] as? NSNumber)?.intValue,
-                   cdUntil > nowEp {
-                    cdMin = max(1, (cdUntil - nowEp + 59) / 60)
-                }
+        }
+        if let stateData = try? Data(contentsOf: stateURL),
+           let st = try? JSONSerialization.jsonObject(with: stateData) as? [String: Any] {
+            if (st["circuit_open"] as? Bool) == true,
+               let cbUntil = (st["circuit_until_epoch"] as? NSNumber)?.intValue,
+               cbUntil > nowEp {
+                cbOpen = true
+                cbMin = max(1, (cbUntil - nowEp + 59) / 60)
+            }
+            if let cdUntil = (st["cooldown_until_epoch"] as? NSNumber)?.intValue,
+               cdUntil > nowEp {
+                cdMin = max(1, (cdUntil - nowEp + 59) / 60)
             }
         }
 
@@ -174,7 +181,20 @@ enum AuditStore {
     }
 
     static func loadAll() -> [AuditRecord] {
-        guard let content = try? String(contentsOf: auditFileURL, encoding: .utf8) else { return [] }
+        guard let fh = try? FileHandle(forReadingFrom: auditFileURL) else { return [] }
+        defer { try? fh.close() }
+        let maxTailBytes: UInt64 = 393_216
+        let totalLen = (try? fh.seekToEnd()) ?? 0
+        var startOffset: UInt64 = 0
+        if totalLen > maxTailBytes {
+            startOffset = totalLen - maxTailBytes
+        }
+        try? fh.seek(toOffset: startOffset)
+        let rawData = fh.readDataToEndOfFile()
+        guard var content = String(data: rawData, encoding: .utf8) else { return [] }
+        if startOffset > 0, let firstNL = content.firstIndex(of: "\n") {
+            content = String(content[content.index(after: firstNL)...])
+        }
         let lines = content.split(whereSeparator: \.isNewline)
         var records: [AuditRecord] = []
         for (idx, line) in lines.enumerated() {
@@ -194,15 +214,15 @@ enum AuditStore {
 
     private static func mapAction(_ raw: String) -> (String, String, Bool) {
         switch raw {
-        case "auto_guard_clean": return ("低空间自动清理", "bolt.shield.fill", true)
-        case "quick_clean": return ("一键习惯清理", "sparkles", false)
-        case "clean": return ("定向扫描清理", "slider.horizontal.3", false)
-        case "delete_installers": return ("安装包镜像清理", "opticaldiscdrive.fill", false)
-        case "gemini_video_intermediates_clean", "clean_codex_old_video_versions": return ("视频中间素材清理", "film.stack", false)
-        case "manual_cache_clean", "safe_non_ai_cleanup", "clean_antigravity_self_junk": return ("应用专项缓存清理", "internaldrive", false)
-        case "backup_and_remove_open_menu_bar", "remove_clean_yiqifengle_repo", "deep_archive_cleanup": return ("项目归档与空间腾挪", "archivebox.fill", false)
-        case "emergency_tmp_qc_cleanup": return ("临时渲染目录回收", "clock.arrow.circlepath", false)
-        default: return ("系统垃圾与缓存清理", "trash", false)
+        case "auto_guard_clean": return (L("低空间自动清理", "Low-Disk Auto Clean"), "bolt.shield.fill", true)
+        case "quick_clean": return (L("一键习惯清理", "One-Click Quick Clean"), "sparkles", false)
+        case "clean": return (L("定向扫描清理", "Targeted Scan Clean"), "slider.horizontal.3", false)
+        case "delete_installers": return (L("安装包镜像清理", "Installer Image Cleanup"), "opticaldiscdrive.fill", false)
+        case "gemini_video_intermediates_clean", "clean_codex_old_video_versions": return (L("视频中间素材清理", "Video Intermediates Cleanup"), "film.stack", false)
+        case "manual_cache_clean", "safe_non_ai_cleanup", "clean_antigravity_self_junk": return (L("应用专项缓存清理", "App Cache Cleanup"), "internaldrive", false)
+        case "backup_and_remove_open_menu_bar", "remove_clean_yiqifengle_repo", "deep_archive_cleanup": return (L("项目归档与空间腾挪", "Project Archive Cleanup"), "archivebox.fill", false)
+        case "emergency_tmp_qc_cleanup": return (L("临时渲染目录回收", "Temp Render Cleanup"), "clock.arrow.circlepath", false)
+        default: return (L("系统垃圾与缓存清理", "System Junk & Cache Clean"), "trash", false)
         }
     }
 
@@ -213,17 +233,18 @@ enum AuditStore {
         df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
         guard let d = df.date(from: trimmed) else { return (nil, trimmed, trimmed) }
         let cal = Calendar.current
+        let isEn = AppLanguageManager.shared.isEnglish
         let fullFmt = DateFormatter()
-        fullFmt.locale = Locale(identifier: "zh_CN")
-        fullFmt.dateFormat = "yyyy年M月d日 HH:mm:ss"
+        fullFmt.locale = Locale(identifier: isEn ? "en_US_POSIX" : "zh_CN")
+        fullFmt.dateFormat = isEn ? "MMM d, yyyy HH:mm:ss" : "yyyy年M月d日 HH:mm:ss"
         let shortFmt = DateFormatter()
-        shortFmt.locale = Locale(identifier: "zh_CN")
+        shortFmt.locale = Locale(identifier: isEn ? "en_US_POSIX" : "zh_CN")
         if cal.isDateInToday(d) {
-            shortFmt.dateFormat = "'今天' HH:mm"
+            shortFmt.dateFormat = isEn ? "'Today' HH:mm" : "'今天' HH:mm"
         } else if cal.isDateInYesterday(d) {
-            shortFmt.dateFormat = "'昨天' HH:mm"
+            shortFmt.dateFormat = isEn ? "'Yesterday' HH:mm" : "'昨天' HH:mm"
         } else {
-            shortFmt.dateFormat = "M月d日 HH:mm"
+            shortFmt.dateFormat = isEn ? "MMM d, HH:mm" : "M月d日 HH:mm"
         }
         return (d, shortFmt.string(from: d), fullFmt.string(from: d))
     }
@@ -255,14 +276,14 @@ enum AuditStore {
             }
         } else if let delList = obj["deleted"] as? [[String: Any]] {
             for d in delList {
-                let name = (d["name"] as? String) ?? "项目"
+                let name = (d["name"] as? String) ?? L("项目", "Item")
                 let sb = (d["size_bytes"] as? NSNumber)?.int64Value ?? 0
-                cleaned.append(CleanedEntry(rawId: name, title: name, status: "ok", sizeText: sb > 0 ? ByteFmt.string(sb) : "已清理", detailText: "历史构建/中间版本已移除"))
+                cleaned.append(CleanedEntry(rawId: name, title: name, status: "ok", sizeText: sb > 0 ? ByteFmt.string(sb) : L("已清理", "Cleaned"), detailText: L("历史构建/中间版本已移除", "Removed old build artifacts")))
             }
         } else if let items = obj["items"] as? [Any] {
             for it in items {
                 if let s = it as? String {
-                    cleaned.append(CleanedEntry(rawId: s, title: s, status: "ok", sizeText: "已清理", detailText: ""))
+                    cleaned.append(CleanedEntry(rawId: s, title: s, status: "ok", sizeText: L("已清理", "Cleaned"), detailText: ""))
                 } else if let arr = it as? [Any], arr.count >= 2 {
                     cleaned.append(CleanedEntry(rawId: "\(arr[0])", title: "\(arr[0])", status: "ok", sizeText: "\(arr[1])", detailText: ""))
                 }
@@ -279,44 +300,33 @@ enum AuditStore {
 
 extension AuditStore {
     static func cleanItemTitle(_ raw: String) -> String {
-        return raw
-            .replacingOccurrences(of: "User Cache: ", with: "应用缓存 · ")
-            .replacingOccurrences(of: "Electron Cache: ", with: "应用内核缓存 · ")
-            .replacingOccurrences(of: "Sandbox Cache: ", with: "沙盒缓存 · ")
-            .replacingOccurrences(of: "App Logs: ", with: "应用日志 · ")
-            .replacingOccurrences(of: "pnpm Content-Addressable Store (Prune Unreferenced)", with: "pnpm 全局存储无引用包裁剪")
-            .replacingOccurrences(of: "Homebrew Download Cache", with: "Homebrew 安装包下载缓存")
-            .replacingOccurrences(of: "WeChat Library Cache", with: "微信系统缓存 (Library Cache)")
-            .replacingOccurrences(of: "Codex Temp Files (~/.codex/.tmp)", with: "Codex 临时运行文件")
-            .replacingOccurrences(of: "Codex Cache (~/.codex/cache)", with: "Codex 缓存")
+        CleanerTextLocalizer.localizeTitle(raw)
     }
 
     static func formatItemSize(id: String, bytes: Int64, detail: String) -> String {
         if id == "dev_pnpm" {
             if detail.contains("No unused packages") || detail.contains("Removed 0 packages") {
-                return "已校验"
+                return L("已校验", "Verified")
             }
             for line in detail.split(whereSeparator: \.isNewline) where line.contains("Removed ") && line.contains(" packages") {
+                if AppLanguageManager.shared.isEnglish {
+                    return String(line).replacingOccurrences(of: " from global virtual store", with: "")
+                }
                 return String(line).replacingOccurrences(of: "Removed ", with: "裁剪 ").replacingOccurrences(of: " packages from global virtual store", with: " 个包")
             }
         }
-        return bytes > 0 ? ByteFmt.string(bytes) : "已执行"
+        return bytes > 0 ? ByteFmt.string(bytes) : L("已执行", "Executed")
     }
 
     static func summarizeDetail(_ raw: String) -> String {
         let first = raw.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-        if first.hasPrefix("deleted ") && first.hasSuffix(" entries") {
-            let n = first.replacingOccurrences(of: "deleted ", with: "").replacingOccurrences(of: " entries", with: "")
-            return "已清理 \(n) 个缓存项"
-        }
-        if raw.contains("strict running guard") {
-            return "应用正在运行，已自动保护跳过"
-        }
+        let localized = CleanerTextLocalizer.localizeAuditDetail(first)
+        if localized != first { return localized }
         if first.hasPrefix("Warning: Skipping") {
-            return "已清理可回收安装包缓存（在用链接版本已保留）"
+            return L("已清理可回收安装包缓存（在用链接版本已保留）", "Cleaned stale downloads (active linked versions preserved)")
         }
         if raw.contains("No unused packages found") {
-            return "已扫描全局虚拟存储，当前无孤立依赖包"
+            return L("已扫描全局虚拟存储，当前无孤立依赖包", "Global store verified — no unreferenced packages")
         }
         if first.count > 72 {
             return String(first.prefix(72)) + "…"

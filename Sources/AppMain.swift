@@ -12,7 +12,7 @@ extension StorageHistoryView {
                             HStack(spacing: 8) {
                                 Text(rec.actionTitle)
                                     .font(.system(size: 18, weight: .semibold))
-                                Text(rec.isAutoGuard ? "系统低水位自动触发" : "主动执行")
+                                Text(rec.isAutoGuard ? L("系统低水位自动触发", "Low-Disk Auto-Trigger") : L("主动执行", "Manual Run"))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(rec.isAutoGuard ? Color.accentColor : .secondary)
                                     .padding(.horizontal, 8)
@@ -27,17 +27,17 @@ extension StorageHistoryView {
                     }
 
                     HStack(spacing: 12) {
-                        metricCard(label: "清理前可用", value: ByteFmt.string(rec.beforeBytes), highlight: false)
-                        metricCard(label: "清理后可用", value: ByteFmt.string(rec.afterBytes), highlight: false)
-                        metricCard(label: "净释放空间", value: rec.deltaBytes > 0 ? ByteFmt.string(rec.deltaBytes, signed: true) : "已校验优化", highlight: rec.deltaBytes > 0)
+                        metricCard(label: L("清理前可用", "Before Clean"), value: ByteFmt.string(rec.beforeBytes), highlight: false)
+                        metricCard(label: L("清理后可用", "After Clean"), value: ByteFmt.string(rec.afterBytes), highlight: false)
+                        metricCard(label: L("净释放空间", "Net Space Freed"), value: rec.deltaBytes > 0 ? ByteFmt.string(rec.deltaBytes, signed: true) : L("已校验优化", "Verified Clean"), highlight: rec.deltaBytes > 0)
                     }
 
                     if !rec.cleanedEntries.isEmpty {
-                        entriesGroup(title: "已清理项目（\(rec.cleanedEntries.count) 项）", entries: rec.cleanedEntries, isSkipped: false)
+                        entriesGroup(title: L("已清理项目（\(rec.cleanedEntries.count) 项）", "Cleaned Items (\(rec.cleanedEntries.count))"), entries: rec.cleanedEntries, isSkipped: false)
                     }
 
                     if !rec.skippedEntries.isEmpty {
-                        entriesGroup(title: "运行态保护跳过（\(rec.skippedEntries.count) 项）", entries: rec.skippedEntries, isSkipped: true)
+                        entriesGroup(title: L("运行态保护跳过（\(rec.skippedEntries.count) 项）", "Protected & Skipped (\(rec.skippedEntries.count))"), entries: rec.skippedEntries, isSkipped: true)
                     }
                 }
                 .padding(22)
@@ -47,7 +47,7 @@ extension StorageHistoryView {
                 Image(systemName: "internaldrive")
                     .font(.system(size: 34, weight: .light))
                     .foregroundStyle(.tertiary)
-                Text("暂无清理记录")
+                Text(L("暂无清理记录", "No cleanup records yet"))
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.secondary)
             }
@@ -136,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isConfirmedSafeQuit = false
     private var ringTickCounter: Int = 0
     private var cachedRingRatio: Double = 0.55
+    private var lastRemoteBannerAt: TimeInterval = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let defaults = UserDefaults.standard
@@ -153,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if defaults.object(forKey: "showDockIcon") == nil {
             defaults.set(true, forKey: "showDockIcon")
         }
+        _ = IPCAuthToken.currentOrCreate()
         installMainMenu()
         AppIconThemeManager.shared.start()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -166,23 +168,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self, selector: #selector(syncDockActivationPolicy),
             name: .toggleDockIconChanged, object: nil
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(handleLanguageChanged),
+            name: .appLanguageDidChange, object: nil
+        )
         NetworkSpeedEngine.shared.onMenuBarTitleNeedsUpdate = { [weak self] in
             self?.refreshStatusBarAppearance(sampleMemory: false)
         }
 
         let args = CommandLine.arguments
         if args.contains("--banner") {
-            let title = argValue("--title", in: args) ?? "储存空间已自动优化"
-            let subtitle = argValue("--subtitle", in: args) ?? "系统缓存已自动释放，点击查看清理记录"
+            let title = String((argValue("--title", in: args) ?? L("储存空间已自动优化", "Storage Automatically Optimized")).prefix(120))
+            let subtitle = String((argValue("--subtitle", in: args) ?? L("系统缓存已自动释放，点击查看清理记录", "System caches reclaimed — click to view cleanup log")).prefix(180))
             let isAlert = args.contains("--alert")
             let myPid = ProcessInfo.processInfo.processIdentifier
             let otherRunning = NSRunningApplication.runningApplications(withBundleIdentifier: "com.funning0423.memory-guard")
                 .contains { $0.processIdentifier != myPid && !$0.isTerminated }
             if otherRunning {
+                let token = IPCAuthToken.currentOrCreate()
                 DistributedNotificationCenter.default().postNotificationName(
                     NSNotification.Name("com.funning0423.memory-guard.remoteBanner"),
                     object: nil,
-                    userInfo: ["title": title, "subtitle": subtitle, "alert": isAlert ? "1" : "0"],
+                    userInfo: ["title": title, "subtitle": subtitle, "alert": isAlert ? "1" : "0", "token": token],
                     deliverImmediately: true
                 )
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
@@ -278,11 +285,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = "正在执行空间清理，确定要退出吗？"
-        alert.informativeText = "当前处理至第 \(min(cleanVM.totalCleanItems, max(1, cleanVM.currentItemIndex))) / \(cleanVM.totalCleanItems) 项。选择「后台继续清理」仅隐藏窗口而不中断任务；若需立即退出，请选择「安全结束并退出」，系统将在当前单文件边界收尾并保存清理日志。"
-        alert.addButton(withTitle: "后台继续清理")
-        alert.addButton(withTitle: "安全结束并退出")
-        alert.addButton(withTitle: "取消")
+        alert.messageText = L("正在执行空间清理，确定要退出吗？", "Space cleanup is in progress. Quit anyway?")
+        let curIdx = min(cleanVM.totalCleanItems, max(1, cleanVM.currentItemIndex))
+        alert.informativeText = L(
+            "当前处理至第 \(curIdx) / \(cleanVM.totalCleanItems) 项。选择「后台继续清理」仅隐藏窗口而不中断任务；若需立即退出，请选择「安全结束并退出」，系统将在当前单文件边界收尾并保存清理日志。",
+            "Currently processing item \(curIdx) of \(cleanVM.totalCleanItems). Choose \"Continue in Background\" to hide the window without interrupting, or \"Stop Safely & Quit\" to finish at the current file boundary and save the audit log."
+        )
+        alert.addButton(withTitle: L("后台继续清理", "Continue in Background"))
+        alert.addButton(withTitle: L("安全结束并退出", "Stop Safely & Quit"))
+        alert.addButton(withTitle: L("取消", "Cancel"))
 
         NSApp.activate(ignoringOtherApps: true)
         let resp = alert.runModal()
@@ -344,37 +355,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func installMainMenu() {
+        let appTitle = L("内存守护", "Memory Guard")
         let mainMenu = NSMenu()
 
+        // 1. App Menu
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
-        let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "偏好设置…", action: #selector(openPreferencesFromMenu), keyEquivalent: ",")
+        let appMenu = NSMenu(title: appTitle)
+        appMenu.addItem(withTitle: L("关于\(appTitle)", "About \(appTitle)"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "隐藏内存守护", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: L("设置…", "Settings…"), action: #selector(openPreferencesFromMenu), keyEquivalent: ",")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "退出内存守护", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let servicesItem = NSMenuItem(title: L("服务", "Services"), action: nil, keyEquivalent: "")
+        let servicesMenu = NSMenu(title: L("服务", "Services"))
+        servicesItem.submenu = servicesMenu
+        NSApp.servicesMenu = servicesMenu
+        appMenu.addItem(servicesItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: L("隐藏\(appTitle)", "Hide \(appTitle)"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = NSMenuItem(title: L("隐藏其他", "Hide Others"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(hideOthers)
+        appMenu.addItem(withTitle: L("全部显示", "Show All"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: L("退出\(appTitle)", "Quit \(appTitle)"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenuItem.submenu = appMenu
 
-        let fileMenuItem = NSMenuItem()
-        mainMenu.addItem(fileMenuItem)
-        let fileMenu = NSMenu(title: "窗口")
-        fileMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        fileMenuItem.submenu = fileMenu
-
+        // 2. Edit Menu (HIG standard order: App -> Edit -> Window -> Help)
         let editMenuItem = NSMenuItem()
         mainMenu.addItem(editMenuItem)
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: L("编辑", "Edit"))
+        editMenu.addItem(withTitle: L("撤销", "Undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: L("重做", "Redo"), action: Selector(("redo:")), keyEquivalent: "Z")
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L("剪切", "Cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L("拷贝", "Copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L("粘贴", "Paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L("删除", "Delete"), action: #selector(NSText.delete(_:)), keyEquivalent: "")
+        editMenu.addItem(withTitle: L("全选", "Select All"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
 
+        // 3. Window Menu
+        let winMenuItem = NSMenuItem()
+        mainMenu.addItem(winMenuItem)
+        let winMenu = NSMenu(title: L("窗口", "Window"))
+        winMenu.addItem(withTitle: L("打开主窗口", "Open Main Window"), action: #selector(openDashboardFromMenu), keyEquivalent: "0")
+        winMenu.addItem(.separator())
+        winMenu.addItem(withTitle: L("关闭窗口", "Close Window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        winMenu.addItem(withTitle: L("最小化", "Minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winMenu.addItem(withTitle: L("缩放", "Zoom"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        winMenu.addItem(.separator())
+        winMenu.addItem(withTitle: L("前置全部窗口", "Bring All to Front"), action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        winMenuItem.submenu = winMenu
+        NSApp.windowsMenu = winMenu
+
+        // 4. Help Menu
+        let helpMenuItem = NSMenuItem()
+        mainMenu.addItem(helpMenuItem)
+        let helpMenu = NSMenu(title: L("帮助", "Help"))
+        helpMenu.addItem(withTitle: L("内存守护开源主页 (GitHub)", "Memory Guard on GitHub"), action: #selector(openGitHubDocs), keyEquivalent: "")
+        helpMenu.addItem(withTitle: L("反馈问题与建议…", "Report an Issue…"), action: #selector(openGitHubIssues), keyEquivalent: "")
+        helpMenuItem.submenu = helpMenu
+        NSApp.helpMenu = helpMenu
+
         NSApp.mainMenu = mainMenu
+    }
+
+    @objc private func openDashboardFromMenu() {
+        showMainWindow(initialTab: nil)
+    }
+
+    @objc private func openGitHubDocs() {
+        if let u = URL(string: "https://github.com/Funning0423/MemoryGuard") {
+            NSWorkspace.shared.open(u)
+        }
+    }
+
+    @objc private func openGitHubIssues() {
+        if let u = URL(string: "https://github.com/Funning0423/MemoryGuard/issues") {
+            NSWorkspace.shared.open(u)
+        }
+    }
+
+    @objc private func handleLanguageChanged() {
+        installMainMenu()
+        mainWindow?.title = L("内存守护", "Memory Guard")
+        mainWindow?.subtitle = L("Mac 内存监控、实时网速与智能空间守护", "Mac Memory Sentinel, Live Network Speed & Smart Storage Guard")
+        SystemMonitorEngine.shared.lastMemoryActionNote = nil
+        MemorySentinelEngine.shared.sentinelActionNote = nil
+        sharedHistoryVM.reload()
+        SystemMonitorEngine.shared.refreshAll()
+        refreshStatusBarAppearance(sampleMemory: false)
     }
 
     @objc private func openPreferencesFromMenu() {
@@ -392,9 +463,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 item.autosaveName = "MemoryGuardShieldItem"
                 if let btn = item.button {
                     btn.imagePosition = .imageOnly
-                    btn.sendAction(on: [.leftMouseDown])
+                    btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
                     btn.action = #selector(togglePopover(_:))
                     btn.target = self
+                    btn.setAccessibilityLabel(L("内存守护", "Memory Guard"))
                 }
                 self.statusItem = item
             }
@@ -411,9 +483,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 sItem.autosaveName = "MemoryGuardSpeedItem"
                 if let btn = sItem.button {
                     btn.imagePosition = .noImage
-                    btn.sendAction(on: [.leftMouseDown])
+                    btn.sendAction(on: [.leftMouseUp, .rightMouseUp])
                     btn.action = #selector(toggleSpeedPopover(_:))
                     btn.target = self
+                    btn.setAccessibilityLabel(L("实时网速", "Live Network Speed"))
                 }
                 self.speedStatusItem = sItem
             }
@@ -438,8 +511,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func handleRemoteBannerNotification(_ note: Notification) {
         let info = note.userInfo
-        let title = (info?["title"] as? String) ?? "内存守护 · 存储已自动优化"
-        let subtitle = (info?["subtitle"] as? String) ?? "系统缓存已自动释放，点击查看清理记录"
+        guard IPCAuthToken.verify(info?["token"] as? String) else { return }
+        let now = Date().timeIntervalSince1970
+        guard now - lastRemoteBannerAt >= 2.0 else { return }
+        lastRemoteBannerAt = now
+        let rawTitle = (info?["title"] as? String) ?? L("内存守护 · 存储已自动优化", "Memory Guard · Storage Optimized")
+        let rawSubtitle = (info?["subtitle"] as? String) ?? L("系统缓存已自动释放，点击查看清理记录", "System caches reclaimed — click to view cleanup log")
+        let title = String(rawTitle.prefix(120))
+        let subtitle = String(rawSubtitle.prefix(180))
         let isAlert = ((info?["alert"] as? String) == "1")
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
@@ -482,7 +561,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let btn = statusItem?.button, (sampleMemory || ringTickCounter % 6 == 1) {
             let mem = SystemMonitorEngine.readMemory()
             cachedRingRatio = mem.totalBytes > 0 ? (1.0 - Double(mem.availableBytes) / Double(mem.totalBytes)) : 0.55
-            btn.image = StatusBarIconRenderer.makeRingIcon(usageRatio: cachedRingRatio)
+            let ringImg = StatusBarIconRenderer.makeRingIcon(usageRatio: cachedRingRatio)
+            ringImg.accessibilityDescription = L("内存守护", "Memory Guard")
+            btn.image = ringImg
+            btn.setAccessibilityLabel(L("内存守护", "Memory Guard"))
+            btn.setAccessibilityValue(L("内存已用 \(Int(round(cachedRingRatio * 100)))%", "Memory used \(Int(round(cachedRingRatio * 100)))%"))
         }
 
         let net = NetworkSpeedEngine.shared
@@ -530,10 +613,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             ]
             sBtn.attributedTitle = NSAttributedString(string: text, attributes: attrs)
         }
+        sBtn.setAccessibilityLabel(L("实时网速", "Live Network Speed"))
+        sBtn.setAccessibilityValue(L("下载 \(downStr)，上传 \(upStr)", "Download \(downStr), Upload \(upStr)"))
+    }
+
+    private func isContextClick(_ event: NSEvent?) -> Bool {
+        guard let ev = event else { return false }
+        return ev.type == .rightMouseUp || ev.type == .rightMouseDown || ev.modifierFlags.contains(.control)
+    }
+
+    private func showStatusContextMenu(for item: NSStatusItem?, button: NSStatusBarButton) {
+        menuPanelController.close()
+        let menu = NSMenu()
+        menu.addItem(withTitle: L("打开内存守护…", "Open Memory Guard…"), action: #selector(openDashboardFromMenu), keyEquivalent: "")
+        menu.addItem(withTitle: L("立即释放可清除内存", "Reclaim Purgeable Memory"), action: #selector(reclaimMemoryFromStatusMenu), keyEquivalent: "")
+        menu.addItem(withTitle: L("一键快速清理缓存", "Quick Clean Caches"), action: #selector(quickCleanFromStatusMenu), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: L("设置…", "Settings…"), action: #selector(openPreferencesFromMenu), keyEquivalent: ",")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: L("退出内存守护", "Quit Memory Guard"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        for mi in menu.items where mi.action != #selector(NSApplication.terminate(_:)) {
+            mi.target = self
+        }
+        if let item = item {
+            item.menu = menu
+            button.performClick(nil)
+            item.menu = nil
+        }
+    }
+
+    @objc private func reclaimMemoryFromStatusMenu() {
+        SystemMonitorEngine.shared.reclaimInactiveMemory()
+    }
+
+    @objc private func quickCleanFromStatusMenu() {
+        sharedHistoryVM.runQuickCleanNow()
     }
 
     @objc private func togglePopover(_ sender: AnyObject?) {
         guard let btn = statusItem?.button else { return }
+        if isContextClick(NSApp.currentEvent) {
+            showStatusContextMenu(for: statusItem, button: btn)
+            return
+        }
         refreshStatusBarAppearance(sampleMemory: true)
         menuPanelController.toggle(relativeTo: btn, initialNetworkTab: false, historyVM: sharedHistoryVM) { [weak self] tab in
             self?.showMainWindow(initialTab: tab)
@@ -542,6 +664,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func toggleSpeedPopover(_ sender: AnyObject?) {
         guard let btn = speedStatusItem?.button else { return }
+        if isContextClick(NSApp.currentEvent) {
+            showStatusContextMenu(for: speedStatusItem, button: btn)
+            return
+        }
         refreshStatusBarAppearance(sampleMemory: false)
         menuPanelController.toggle(relativeTo: btn, initialNetworkTab: true, historyVM: sharedHistoryVM) { [weak self] tab in
             self?.showMainWindow(initialTab: tab)
@@ -555,21 +681,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         syncDockActivationPolicy()
         if let win = mainWindow {
+            win.title = L("内存守护", "Memory Guard")
+            win.subtitle = L("Mac 内存监控、实时网速与智能空间守护", "Mac Memory Sentinel, Live Network Speed & Smart Storage Guard")
             win.orderFrontRegardless()
             win.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
+        let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let initW = max(960, min(1060, vis.width - 24))
+        let initH = max(620, min(680, vis.height - 24))
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1060, height: 680),
+            contentRect: NSRect(x: 0, y: 0, width: initW, height: initH),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        win.title = "内存守护 · Memory Guard"
-        win.subtitle = "Mac 内存监控、Nspm26 实时网速与智能空间守护"
+        win.minSize = NSSize(width: 960, height: 620)
+        win.title = L("内存守护", "Memory Guard")
+        win.subtitle = L("Mac 内存监控、实时网速与智能空间守护", "Mac Memory Sentinel, Live Network Speed & Smart Storage Guard")
         win.toolbarStyle = .unified
-        win.center()
+        win.setFrameAutosaveName("MemoryGuardMainWindow")
+        if !win.setFrameUsingName("MemoryGuardMainWindow") {
+            win.center()
+        }
         win.isReleasedWhenClosed = false
         win.delegate = self
         win.contentView = NSHostingView(rootView: MainStorageSuiteView(historyVM: sharedHistoryVM))

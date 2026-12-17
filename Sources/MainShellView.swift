@@ -15,14 +15,14 @@ enum MainNavTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .dashboard: return "内存总览 · Memory"
-        case .smartClean: return "智能清理 · Clean"
-        case .uninstaller: return "应用卸载 · Apps"
-        case .spaceLens: return "空间透镜 · Lens"
-        case .storageSurge: return "暴增追踪 · Surge"
-        case .performance: return "性能启动 · Boost"
-        case .history: return "守护日志 · Guard"
-        case .settings: return "偏好设置 · Settings"
+        case .dashboard: return L("内存总览", "Memory")
+        case .smartClean: return L("智能清理", "Smart Clean")
+        case .uninstaller: return L("应用卸载", "Uninstaller")
+        case .spaceLens: return L("空间透镜", "Space Lens")
+        case .storageSurge: return L("暴增追踪", "Storage Surge")
+        case .performance: return L("性能启动", "Performance")
+        case .history: return L("守护日志", "Guard Log")
+        case .settings: return L("偏好设置", "Settings")
         }
     }
 
@@ -46,6 +46,7 @@ final class NavigationState: ObservableObject {
 }
 
 struct MainStorageSuiteView: View {
+    @ObservedObject private var lang = AppLanguageManager.shared
     @ObservedObject var nav = NavigationState.shared
     @ObservedObject var historyVM: HistoryViewModel
     @ObservedObject var iconTheme = AppIconThemeManager.shared
@@ -58,7 +59,7 @@ struct MainStorageSuiteView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-                .frame(width: 222)
+                .frame(width: 228)
             Divider()
             contentArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -98,9 +99,9 @@ struct MainStorageSuiteView: View {
                     .resizable()
                     .frame(width: 30, height: 30)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("内存守护")
+                    Text(L("内存守护", "Memory Guard"))
                         .font(.system(size: 13.5, weight: .semibold))
-                    Text("Memory Guard")
+                    Text(L("内存与空间哨兵", "Memory & Space Sentinel"))
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.secondary)
                 }
@@ -112,41 +113,44 @@ struct MainStorageSuiteView: View {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(MainNavTab.allCases) { tab in
                     let isSel = (nav.selectedTab == tab)
-                    HStack(spacing: 10) {
-                        Image(systemName: tab.icon)
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundStyle(isSel ? Color.white : Color.accentColor)
-                            .frame(width: 20)
-                        Text(tab.title)
-                            .font(.system(size: 13, weight: isSel ? .semibold : .regular))
-                            .foregroundStyle(isSel ? Color.white : .primary)
-                            .lineLimit(1)
-                        Spacer()
-                        if tab == .smartClean && cleanVM.isInFlightSession {
-                            let paused = (cleanVM.stage == .paused)
-                            Text(paused ? "暂停" : "\(Int(round(cleanVM.cleanProgress * 100)))%")
-                                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(isSel ? Color.white : (paused ? Color.orange : Color.accentColor))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    Capsule().fill(
-                                        isSel
-                                            ? Color.white.opacity(0.22)
-                                            : (paused ? Color.orange.opacity(0.14) : Color.accentColor.opacity(0.13))
+                    Button(action: { nav.selectedTab = tab }) {
+                        HStack(spacing: 10) {
+                            Image(systemName: tab.icon)
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(isSel ? Color.white : Color.accentColor)
+                                .frame(width: 20)
+                            Text(tab.title)
+                                .font(.system(size: 13, weight: isSel ? .semibold : .regular))
+                                .foregroundStyle(isSel ? Color.white : .primary)
+                                .lineLimit(1)
+                            Spacer()
+                            if tab == .smartClean && cleanVM.isInFlightSession {
+                                let paused = (cleanVM.stage == .paused)
+                                Text(paused ? L("暂停", "Paused") : "\(Int(round(cleanVM.cleanProgress * 100)))%")
+                                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(isSel ? Color.white : (paused ? Color.orange : Color.accentColor))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(
+                                        Capsule().fill(
+                                            isSel
+                                                ? Color.white.opacity(0.22)
+                                                : (paused ? Color.orange.opacity(0.14) : Color.accentColor.opacity(0.13))
+                                        )
                                     )
-                                )
+                            }
                         }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(isSel ? Color.accentColor : Color.clear)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(isSel ? Color.accentColor : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .onTapGesture { nav.selectedTab = tab }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSel ? [.isButton, .isSelected] : [.isButton])
                 }
             }
             .padding(.horizontal, 10)
@@ -158,10 +162,10 @@ struct MainStorageSuiteView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("菜单栏图标")
+                    Text(L("菜单栏图标", "Menu Bar Icon"))
                         .font(.system(size: 12, weight: .medium))
                     Spacer()
-                    Toggle("", isOn: Binding(
+                    Toggle(L("菜单栏图标", "Menu Bar Icon"), isOn: Binding(
                         get: { showMenuBarExtra },
                         set: { val in
                             showMenuBarExtra = val
@@ -174,10 +178,10 @@ struct MainStorageSuiteView: View {
                 }
 
                 HStack {
-                    Text("Dock 栏图标")
+                    Text(L("Dock 栏图标", "Dock Icon"))
                         .font(.system(size: 12, weight: .medium))
                     Spacer()
-                    Toggle("", isOn: Binding(
+                    Toggle(L("Dock 栏图标", "Dock Icon"), isOn: Binding(
                         get: { showDockIcon },
                         set: { val in
                             showDockIcon = val

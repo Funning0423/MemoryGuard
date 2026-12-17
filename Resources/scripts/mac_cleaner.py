@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import errno
 import fcntl
 import fnmatch
 import json
@@ -27,6 +28,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -38,6 +40,7 @@ UF_DATALESS = 0x40000000
 HOME = Path.home().resolve()
 CONFIG_DIR = HOME / ".config" / "macos-cleaner-skill"
 WHITELIST_FILE = CONFIG_DIR / "whitelist"
+WHITELIST_JSON_FILE = CONFIG_DIR / "whitelist.json"
 MANIFEST_FILE = CONFIG_DIR / "last_scan.json"
 AUDIT_FILE = CONFIG_DIR / "audit.jsonl"
 LOCK_FILE = CONFIG_DIR / "cleaner.lock"
@@ -48,9 +51,11 @@ GUARD_GATE_BIN = CONFIG_DIR / "bin" / "disk_guard_gate"
 GUARD_LOG_FILE = CONFIG_DIR / "guard.log"
 GUARD_UI_APP = Path("/Applications/内存守护.app")
 GUARD_UI_BIN = GUARD_UI_APP / "Contents" / "MacOS" / "MemoryGuard"
+BUNDLED_GUARD_GATE_BIN = GUARD_UI_APP / "Contents" / "MacOS" / "disk_guard_gate"
 GUARD_PLIST_LABEL = "com.funning0423.memory-guard.disk-guard"
 GUARD_PLIST_PATH = HOME / "Library" / "LaunchAgents" / f"{GUARD_PLIST_LABEL}.plist"
 TRASH_DIR = HOME / ".Trash"
+MANIFEST_MAX_AGE_SEC = 3600
 
 # Hardcoded L4 forbidden exact roots (cannot be deleted themselves)
 FORBIDDEN_EXACT_PATHS: Set[str] = {
@@ -96,6 +101,15 @@ FORBIDDEN_SUBTREES: Tuple[str, ...] = (
     "/bin",
     "/sbin",
     "/private/var/db",
+    "/Applications/Orca.app",
+    str(HOME / "Desktop"),
+    str(HOME / "Pictures"),
+    str(HOME / "Movies"),
+    str(HOME / "Music"),
+    str(HOME / "orca"),
+    str(HOME / "Documents" / "orca-ui"),
+    str(HOME / "Library" / "Application Support" / "orca"),
+    str(HOME / ".cache" / "orca-node-runtime"),
     str(HOME / "Library" / "Mobile Documents"),
     str(HOME / "Library" / "CloudStorage"),
     str(HOME / "Library" / "Caches" / "CloudKit"),
@@ -201,8 +215,113 @@ def format_bytes(num: int) -> str:
     return f"{num} B"
 
 
+_CLI_LANG_OVERRIDE: Optional[str] = None
+_CACHED_SYSTEM_LANG: Optional[str] = None
+ALLOWED_DOCUMENTS_ARTIFACT_DIRS: Set[str] = {"node_modules", ".next", "target", ".venv"}
+
+
+def set_cli_language(lang: Optional[str]) -> None:
+    global _CLI_LANG_OVERRIDE
+    _CLI_LANG_OVERRIDE = lang
+
+
+def resolve_active_lang() -> str:
+    global _CACHED_SYSTEM_LANG
+    cand = (_CLI_LANG_OVERRIDE or "").strip().lower()
+    if not cand or cand == "auto":
+        if GUARD_CONFIG_FILE.exists():
+            try:
+                raw = json.loads(GUARD_CONFIG_FILE.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    cand = str(raw.get("language", "")).strip().lower()
+            except Exception:
+                pass
+    if cand in ("en", "en-us", "en_us", "english"):
+        return "en"
+    if cand.startswith("zh"):
+        return "zh"
+    if _CACHED_SYSTEM_LANG is not None:
+        return _CACHED_SYSTEM_LANG
+    env_lang = (os.environ.get("LC_ALL") or os.environ.get("LANG") or "").lower()
+    if env_lang.startswith("zh"):
+        _CACHED_SYSTEM_LANG = "zh"
+        return "zh"
+    if env_lang.startswith("en"):
+        _CACHED_SYSTEM_LANG = "en"
+        return "en"
+    try:
+        proc = subprocess.run(
+            ["/usr/bin/defaults", "read", "-g", "AppleLanguages"],
+            capture_output=True, text=True, timeout=2, check=False,
+        )
+        for line in proc.stdout.splitlines():
+            s = line.strip().strip('",() ').lower()
+            if not s:
+                continue
+            _CACHED_SYSTEM_LANG = "zh" if s.startswith("zh") else "en"
+            return _CACHED_SYSTEM_LANG
+    except Exception:
+        pass
+    _CACHED_SYSTEM_LANG = "zh"
+    return "zh"
+
+
+def _t(zh: str, en: str) -> str:
+    return en if resolve_active_lang() == "en" else zh
+
+
 def ensure_config_dir() -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(CONFIG_DIR, 0o700)
+    except OSError:
+        pass
+    if not LOCK_FILE.exists():
+        try:
+            fd = os.open(str(LOCK_FILE), os.O_CREAT | os.O_RDWR, 0o600)
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def atomic_write_text(path: Path, content: str, mode: int = 0o600, inplace_fallback: bool = True) -> bool:
+    """Crash-safe & ENOSPC-resilient file writer. Never leaves 0-byte truncated config on disk full."""
+    ensure_config_dir()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = content.encode("utf-8")
+    tmp_path: Optional[str] = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+        try:
+            os.fchmod(fd, mode)
+        except OSError:
+            pass
+        view = memoryview(data)
+        written = 0
+        while written < len(data):
+            written += os.write(fd, view[written:])
+        os.fsync(fd)
+        os.close(fd)
+        os.replace(tmp_path, str(path))
+        return True
+    except OSError as exc:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        if inplace_fallback and exc.errno == errno.ENOSPC and path.exists() and not path.is_symlink():
+            try:
+                fd2 = os.open(str(path), os.O_RDWR | os.O_NOFOLLOW)
+                os.lseek(fd2, 0, os.SEEK_SET)
+                os.write(fd2, data)
+                os.ftruncate(fd2, len(data))
+                os.fsync(fd2)
+                os.close(fd2)
+                return True
+            except OSError:
+                pass
+        return False
 
 
 @contextlib.contextmanager
@@ -240,15 +359,31 @@ def release_lock_fd(fd: Optional[int]) -> None:
 
 
 def load_whitelist() -> List[str]:
-    if not WHITELIST_FILE.exists():
-        return []
     entries: List[str] = []
-    for raw in WHITELIST_FILE.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        entries.append(line)
-    return entries
+    if WHITELIST_FILE.exists():
+        try:
+            for raw in WHITELIST_FILE.read_text(encoding="utf-8").splitlines():
+                line = raw.strip()
+                if not line or line.startswith("#"):
+                    continue
+                entries.append(line)
+        except OSError:
+            pass
+    if WHITELIST_JSON_FILE.exists():
+        try:
+            obj = json.loads(WHITELIST_JSON_FILE.read_text(encoding="utf-8"))
+            if isinstance(obj, dict):
+                raw_list = obj.get("protected_paths", [])
+            elif isinstance(obj, list):
+                raw_list = obj
+            else:
+                raw_list = []
+            for item in raw_list:
+                if isinstance(item, str) and item.strip():
+                    entries.append(item.strip())
+        except Exception:
+            pass
+    return list(dict.fromkeys(entries))
 
 
 def save_whitelist(entries: List[str]) -> None:
@@ -257,8 +392,12 @@ def save_whitelist(entries: List[str]) -> None:
         "# macos-junk-cleaner whitelist (one path or glob pattern per line)\n"
         "# Supports ~ expansion and fnmatch wildcards (*, ?)\n"
     )
-    unique = sorted(dict.fromkeys(entries))
-    WHITELIST_FILE.write_text(header + "\n".join(unique) + ("\n" if unique else ""), encoding="utf-8")
+    unique = sorted(dict.fromkeys(e.strip() for e in entries if e and e.strip()))
+    atomic_write_text(WHITELIST_FILE, header + "\n".join(unique) + ("\n" if unique else ""))
+    atomic_write_text(
+        WHITELIST_JSON_FILE,
+        json.dumps({"protected_paths": unique}, indent=2, ensure_ascii=False) + "\n",
+    )
 
 
 def is_whitelisted(path: str, whitelist: Sequence[str]) -> bool:
@@ -293,6 +432,12 @@ def is_forbidden_path(path: str, allow_trash_root: bool = False) -> Tuple[bool, 
     for token in FORBIDDEN_PATH_TOKENS:
         if token in parts:
             return True, f"contains protected component: {token}"
+
+    docs_real = os.path.realpath(str(HOME / "Documents"))
+    if real.startswith(docs_real.rstrip("/") + "/"):
+        rel_parts = Path(real[len(docs_real.rstrip("/")) + 1:]).parts
+        if not any(part in ALLOWED_DOCUMENTS_ARTIFACT_DIRS for part in rel_parts):
+            return True, f"inside protected user Documents directory: {real}"
 
     return False, ""
 
@@ -391,7 +536,7 @@ def run_cmd_capture(cmd: Sequence[str], timeout: int = 15) -> Tuple[int, str, st
 
 def get_running_processes() -> List[str]:
     """Return lowercase process command paths/names currently running."""
-    rc, out, _ = run_cmd_capture(["ps", "-axo", "comm="], timeout=5)
+    rc, out, _ = run_cmd_capture(["/bin/ps", "-axo", "comm="], timeout=5)
     if rc != 0:
         return []
     procs: List[str] = []
@@ -429,7 +574,7 @@ def get_disk_stats(mount_point: str = "/") -> Dict[str, object]:
         "used_percent": round((1.0 - (avail / total)) * 100.0, 1) if total > 0 else 0.0,
     }
     # Check macOS Finder/APFS purgeable hint via diskutil apfs list (best effort)
-    rc, out, _ = run_cmd_capture(["diskutil", "info", "-plist", "/"], timeout=8)
+    rc, out, _ = run_cmd_capture(["/usr/sbin/diskutil", "info", "-plist", "/"], timeout=8)
     if rc == 0 and out:
         try:
             pl = plistlib.loads(out.encode("utf-8"))
@@ -445,9 +590,9 @@ def get_disk_stats(mount_point: str = "/") -> Dict[str, object]:
 
 
 def get_macos_info() -> Dict[str, str]:
-    _, ver, _ = run_cmd_capture(["sw_vers", "-productVersion"])
-    _, build, _ = run_cmd_capture(["sw_vers", "-buildVersion"])
-    _, arch, _ = run_cmd_capture(["uname", "-m"])
+    _, ver, _ = run_cmd_capture(["/usr/bin/sw_vers", "-productVersion"])
+    _, build, _ = run_cmd_capture(["/usr/bin/sw_vers", "-buildVersion"])
+    _, arch, _ = run_cmd_capture(["/usr/bin/uname", "-m"])
     return {
         "product_version": ver or "unknown",
         "build_version": build or "unknown",
@@ -456,7 +601,7 @@ def get_macos_info() -> Dict[str, str]:
 
 
 def list_apfs_snapshots() -> List[str]:
-    rc, out, _ = run_cmd_capture(["tmutil", "listlocalsnapshots", "/"], timeout=10)
+    rc, out, _ = run_cmd_capture(["/usr/bin/tmutil", "listlocalsnapshots", "/"], timeout=10)
     if rc != 0 or not out:
         return []
     snaps: List[str] = []
@@ -1035,6 +1180,7 @@ def scan_im_apps(
                                     target_path=str(prof),
                                     running=wework_is_running,
                                     running_matches=wework_running,
+                                    strict_running_guard=True,
                                     note="企业微信内置网页组件缓存（保留在线文档登录态）",
                                     dataless_skipped=dl,
                                 )
@@ -1059,6 +1205,7 @@ def scan_im_apps(
                             target_path=str(sub),
                             running=wework_is_running,
                             running_matches=wework_running,
+                            strict_running_guard=True,
                             note="纯网页静态资源缓存（保留 Cookies、IndexedDB 与文档登录态）",
                             dataless_skipped=dl,
                         )
@@ -1334,7 +1481,7 @@ def scan_dev_tools(
                         target_path=store_path,
                         command=["pnpm", "store", "prune"],
                         note="Total store size shown; `pnpm store prune` safely removes only unreferenced packages (preserves hardlinks)",
-                        dataless_skipped=dl,
+                        dataless_skipped=0,
                     )
                 )
 
@@ -2080,6 +2227,38 @@ def _run_cmd_scan_body(args: argparse.Namespace, selected: List[str], min_bytes:
     if "large" in selected:
         items.extend(scan_large_files(args.min_mb, whitelist, perm_errors))
 
+    # Localize scan item titles/notes when English CLI output is active
+    if resolve_active_lang() == "en":
+        _zh_en_prefixes = [
+            ("企业微信网页引擎缓存", "WeCom Web Engine Cache"),
+            ("企业微信内置浏览器组件缓存", "WeCom Built-in Browser Cache"),
+            ("企业微信运行诊断日志", "WeCom Diagnostic Logs"),
+            ("企业微信临时中转目录", "WeCom Temp Staging"),
+            ("企业微信沙盒临时文件", "WeCom Sandbox Temp Files"),
+            ("企业微信表情包与动态贴图缓存", "WeCom Stickers & Animated Cache"),
+            ("企业微信表情缩略图缓存", "WeCom Sticker Thumbnails"),
+            ("企业微信视频封面缩略图缓存", "WeCom Video Cover Thumbnails"),
+            ("企业微信链接卡片缩略图缓存", "WeCom Link Card Thumbnails"),
+            ("企业微信历史聊天图片本地缓存", "WeCom Chat Image Local Cache"),
+            ("企业微信历史聊天视频本地缓存", "WeCom Chat Video Local Cache"),
+            ("企业微信历史接收办公文件缓存", "WeCom Received Office Files Cache"),
+            ("微信内置网页与小程序缓存", "WeChat Web & Mini-Program Cache"),
+            ("微信运行诊断日志", "WeChat Diagnostic Logs"),
+            ("应用内核缓存 · ", "App Engine Cache · "),
+            ("WebKit 离线网页缓存 · ", "WebKit Offline Web Cache · "),
+            ("系统缓存 · ", "App Cache · "),
+            ("运行日志 · ", "App Logs · "),
+            ("闲置项目依赖/构建", "Stale Project Build/Deps"),
+            ("pnpm 全局虚拟存储无引用包裁剪", "pnpm Unreferenced Store Prune"),
+            ("Apple Swift / Clang 编译模块缓存", "Apple Swift / Clang Module Cache"),
+            ("macOS Python 字节码缓存", "macOS Python Bytecode Cache"),
+        ]
+        for it in items:
+            for zh_p, en_p in _zh_en_prefixes:
+                if it.title.startswith(zh_p):
+                    it.title = en_p + it.title[len(zh_p):]
+                    break
+
     # Sort by tier (L1 -> L2 -> L3) then size descending
     tier_order = {"L1": 0, "L2": 1, "L3": 2}
     items.sort(key=lambda it: (tier_order.get(it.tier, 9), -it.size_bytes, it.id))
@@ -2090,6 +2269,7 @@ def _run_cmd_scan_body(args: argparse.Namespace, selected: List[str], min_bytes:
 
     manifest = {
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
+        "generated_epoch": int(time.time()),
         "categories": selected,
         "min_mb": args.min_mb,
         "disk": get_disk_stats("/"),
@@ -2099,8 +2279,7 @@ def _run_cmd_scan_body(args: argparse.Namespace, selected: List[str], min_bytes:
         "permission_skipped_sample": sorted(set(perm_errors))[:15],
     }
 
-    ensure_config_dir()
-    MANIFEST_FILE.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    atomic_write_text(MANIFEST_FILE, json.dumps(manifest, indent=2, ensure_ascii=False))
 
     if args.json:
         print(json.dumps(manifest, indent=2, ensure_ascii=False))
@@ -2192,26 +2371,67 @@ def _wait_if_paused_or_cancelled() -> bool:
     return _CLEAN_CANCELLED
 
 
+def _safe_rmtree_nofollow(root_path: str) -> None:
+    """Recursively delete a real directory without ever following symlinks or crossing UID boundaries."""
+    my_uid = os.getuid()
+    st = os.lstat(root_path)
+    if st.st_uid != my_uid:
+        raise PermissionError(f"refusing removal of uid {st.st_uid} entry: {root_path}")
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        os.unlink(root_path)
+        return
+    with os.scandir(root_path) as it:
+        entries = list(it)
+    for entry in entries:
+        est = os.lstat(entry.path)
+        if est.st_uid != my_uid:
+            raise PermissionError(f"refusing removal of uid {est.st_uid} entry: {entry.path}")
+        if stat.S_ISLNK(est.st_mode) or not stat.S_ISDIR(est.st_mode):
+            os.unlink(entry.path)
+        else:
+            _safe_rmtree_nofollow(entry.path)
+    os.rmdir(root_path)
+
+
 def clean_path_target(path_str: str, action_type: str, mode: str) -> Tuple[bool, str]:
-    is_trash_target = os.path.realpath(path_str) == str(TRASH_DIR)
-    forbidden, reason = is_forbidden_path(path_str, allow_trash_root=is_trash_target)
-    if forbidden:
-        return False, f"BLOCKED by L4 guardrail: {reason}"
+    my_uid = os.getuid()
+    try:
+        st = os.lstat(path_str)
+    except FileNotFoundError:
+        return True, "already removed"
+    except OSError as exc:
+        return False, str(exc)
+
+    if st.st_uid != my_uid:
+        return False, f"BLOCKED: target owned by uid {st.st_uid}, expected {my_uid}"
+
+    is_symlink_target = stat.S_ISLNK(st.st_mode)
+    if is_symlink_target and action_type == "path_contents":
+        return False, "BLOCKED: refusing path_contents traversal on symlink directory"
+
+    is_trash_target = (not is_symlink_target) and (os.path.realpath(path_str) == str(TRASH_DIR))
+    if not is_symlink_target:
+        forbidden, reason = is_forbidden_path(path_str, allow_trash_root=is_trash_target)
+        if forbidden:
+            return False, f"BLOCKED by L4 guardrail: {reason}"
+    else:
+        # For path_item on a symlink itself, verify the parent directory is not forbidden
+        parent_forb, parent_reason = is_forbidden_path(os.path.dirname(os.path.abspath(path_str)) + "/__symlink_probe__")
+        if parent_forb:
+            return False, f"BLOCKED by L4 guardrail: {parent_reason}"
 
     target = Path(path_str)
-    if not target.exists():
-        return True, "already removed"
-
     # Emptying Trash itself cannot move into Trash; always remove contents
     effective_mode = "delete" if is_trash_target else mode
 
     try:
         if action_type == "path_contents":
-            if not target.is_dir():
-                return False, "expected directory for path_contents"
+            if not stat.S_ISDIR(st.st_mode):
+                return False, "expected real directory for path_contents"
             moved_or_deleted = 0
             errors: List[str] = []
-            children = list(target.iterdir())
+            with os.scandir(path_str) as it:
+                children = [Path(e.path) for e in it]
             total_children = len(children)
             report_step = max(1, total_children // 16) if total_children >= 8 else 0
             base_done = int(_CURRENT_PROG_CTX.get("done_bytes", 0))
@@ -2221,18 +2441,30 @@ def clean_path_target(path_str: str, action_type: str, mode: str) -> Tuple[bool,
             for c_idx, child in enumerate(children):
                 if _wait_if_paused_or_cancelled():
                     return moved_or_deleted > 0, f"stopped safely after {moved_or_deleted} entries"
-                c_forb, c_reason = is_forbidden_path(str(child))
-                if c_forb:
-                    errors.append(f"skipped protected child {child.name}: {c_reason}")
-                    continue
                 try:
-                    if effective_mode == "trash":
+                    cst = os.lstat(child)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    errors.append(f"{child.name}: {exc}")
+                    continue
+                if cst.st_uid != my_uid:
+                    errors.append(f"skipped uid {cst.st_uid} entry {child.name}")
+                    continue
+                child_is_link = stat.S_ISLNK(cst.st_mode)
+                if not child_is_link:
+                    c_forb, c_reason = is_forbidden_path(str(child))
+                    if c_forb:
+                        errors.append(f"skipped protected child {child.name}: {c_reason}")
+                        continue
+                try:
+                    if effective_mode == "trash" and not child_is_link:
                         move_to_trash(child)
                     else:
-                        if child.is_symlink() or child.is_file():
-                            child.unlink()
-                        elif child.is_dir():
-                            shutil.rmtree(child)
+                        if child_is_link or not stat.S_ISDIR(cst.st_mode):
+                            os.unlink(child)
+                        else:
+                            _safe_rmtree_nofollow(str(child))
                     moved_or_deleted += 1
                 except Exception as exc:
                     errors.append(f"{child.name}: {exc}")
@@ -2253,13 +2485,13 @@ def clean_path_target(path_str: str, action_type: str, mode: str) -> Tuple[bool,
         if action_type == "path_item":
             if _wait_if_paused_or_cancelled():
                 return False, "stopped before item removal"
-            if effective_mode == "trash":
+            if effective_mode == "trash" and not is_symlink_target:
                 dest = move_to_trash(target)
                 return True, f"moved to Trash -> {dest.name}"
-            if target.is_symlink() or target.is_file():
-                target.unlink()
+            if is_symlink_target or not stat.S_ISDIR(st.st_mode):
+                os.unlink(path_str)
             else:
-                shutil.rmtree(target)
+                _safe_rmtree_nofollow(path_str)
             return True, "permanently deleted"
 
         return False, f"unsupported action_type: {action_type}"
@@ -2268,9 +2500,16 @@ def clean_path_target(path_str: str, action_type: str, mode: str) -> Tuple[bool,
 
 
 def append_audit_log(record: Dict[str, object]) -> None:
-    ensure_config_dir()
-    with AUDIT_FILE.open("a", encoding="utf-8") as f:
-        f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    try:
+        ensure_config_dir()
+        if AUDIT_FILE.exists() and not AUDIT_FILE.is_symlink():
+            if AUDIT_FILE.stat().st_size > 1_500_000:
+                tail_lines = AUDIT_FILE.read_text(encoding="utf-8", errors="ignore").splitlines()[-400:]
+                atomic_write_text(AUDIT_FILE, "\n".join(tail_lines) + "\n")
+        with AUDIT_FILE.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
 
 
 def cmd_clean(args: argparse.Namespace) -> int:
@@ -2278,8 +2517,26 @@ def cmd_clean(args: argparse.Namespace) -> int:
         print("Error: no scan manifest found. Run `scan` first.", file=sys.stderr)
         return 2
 
-    manifest = json.loads(MANIFEST_FILE.read_text(encoding="utf-8"))
-    by_id = {it["id"]: it for it in manifest.get("items", [])}
+    try:
+        manifest = json.loads(MANIFEST_FILE.read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict):
+            raise ValueError("manifest root must be object")
+    except Exception as exc:
+        print(f"Error: corrupt or empty scan manifest ({exc}). Run `scan` again.", file=sys.stderr)
+        return 2
+
+    if not getattr(args, "allow_stale_manifest", False):
+        gen_epoch = int(manifest.get("generated_epoch") or 0)
+        if gen_epoch <= 0:
+            try:
+                gen_epoch = int(MANIFEST_FILE.stat().st_mtime)
+            except OSError:
+                gen_epoch = 0
+        if gen_epoch <= 0 or (int(time.time()) - gen_epoch) > MANIFEST_MAX_AGE_SEC:
+            print("Error: scan manifest has expired (> 60m old). Run `scan` again for fresh verification.", file=sys.stderr)
+            return 2
+
+    by_id = {it["id"]: it for it in manifest.get("items", []) if isinstance(it, dict) and "id" in it}
 
     requested_ids = [x.strip() for x in args.ids.split(",") if x.strip()]
     if not requested_ids:
@@ -2288,6 +2545,7 @@ def cmd_clean(args: argparse.Namespace) -> int:
 
     whitelist = load_whitelist()
     running_procs = get_running_processes()
+    active_builds = detect_active_build_families()
     is_dry_run = args.dry_run or not args.confirm
     lock_fd = None if is_dry_run else try_acquire_lock_fd()
     if not is_dry_run and lock_fd is None:
@@ -2350,12 +2608,40 @@ def cmd_clean(args: argparse.Namespace) -> int:
             results.append({"id": item_id, "status": "skipped", "detail": "matched user whitelist"})
             continue
 
-        # Live re-check for running app guard
-        if item.get("running") and not args.include_running:
+        # Live re-check for active build toolchain & strict running guard
+        live_matches = match_running_app(item.get("running_matches") or [], running_procs) if item.get("running_matches") else []
+        is_currently_running = bool(item.get("running")) or bool(live_matches)
+        if is_currently_running and bool(item.get("strict_running_guard")):
             results.append({
                 "id": item_id,
                 "status": "skipped",
-                "detail": f"app appears running ({', '.join(item.get('running_matches', []))}); quit app or pass --include-running",
+                "detail": f"strict running guard ({', '.join(live_matches or item.get('running_matches', []))}); quit app before cleaning",
+            })
+            continue
+
+        temp_scan_item = ScanItem(
+            id=str(item.get("id", item_id)),
+            category=item_cat,
+            tier=str(item.get("tier", "L1")),
+            title=str(item.get("title", item_id)),
+            size_bytes=item_bytes,
+            action_type=str(item.get("action_type", "path_contents")),
+            target_path=target_path,
+        )
+        build_block = is_item_blocked_by_active_build(temp_scan_item, active_builds)
+        if build_block:
+            results.append({
+                "id": item_id,
+                "status": "skipped",
+                "detail": f"protected while active build/dev runtime running ({build_block})",
+            })
+            continue
+
+        if is_currently_running and not args.include_running:
+            results.append({
+                "id": item_id,
+                "status": "skipped",
+                "detail": f"app appears running ({', '.join(live_matches or item.get('running_matches', []))}); quit app or pass --include-running",
             })
             continue
 
@@ -2723,8 +3009,7 @@ def load_guard_config() -> Dict[str, object]:
 
 
 def save_guard_config(cfg: Dict[str, object]) -> None:
-    ensure_config_dir()
-    GUARD_CONFIG_FILE.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    atomic_write_text(GUARD_CONFIG_FILE, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
 
 
 def load_guard_state() -> Dict[str, object]:
@@ -2745,8 +3030,7 @@ def load_guard_state() -> Dict[str, object]:
 
 
 def save_guard_state(state: Dict[str, object]) -> None:
-    ensure_config_dir()
-    GUARD_STATE_FILE.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    atomic_write_text(GUARD_STATE_FILE, json.dumps(state, indent=2, ensure_ascii=False) + "\n")
 
 
 def send_macos_notification(title: str, subtitle: str, message: str, is_alert: bool = False) -> None:
@@ -2769,12 +3053,12 @@ def send_macos_notification(title: str, subtitle: str, message: str, is_alert: b
     def esc(s: str) -> str:
         return s.replace("\\", "\\\\").replace('"', '\\"')
     script = f'display notification "{esc(message)}" with title "{esc(title)}" subtitle "{esc(subtitle)}"'
-    run_cmd_capture(["osascript", "-e", script], timeout=5)
+    run_cmd_capture(["/usr/bin/osascript", "-e", script], timeout=5)
 
 
 def detect_active_build_families() -> Set[str]:
     """Detect active package managers / compilers / dev workspaces (including bun.exe, node builders & Orca) so automated cleanup never wipes active toolchain caches."""
-    rc, out, _ = run_cmd_capture(["ps", "-axo", "command="], timeout=5)
+    rc, out, _ = run_cmd_capture(["/bin/ps", "-axo", "command="], timeout=5)
     if rc != 0:
         return set()
     active: Set[str] = set()
@@ -3029,16 +3313,22 @@ def execute_auto_guard_check(
             if bool(cfg.get("notify", True)) and not quiet:
                 if tripped_cb:
                     send_macos_notification(
-                        "内存守护 · 磁盘几乎已满",
-                        "需人工处理",
-                        f"仅余 {format_bytes(after_avail)} 可用，请检查大型文件或虚拟机",
+                        _t("内存守护 · 磁盘几乎已满", "Memory Guard · Disk Almost Full"),
+                        _t("需人工处理", "Action Required"),
+                        _t(
+                            f"仅余 {format_bytes(after_avail)} 可用，请检查大型文件或虚拟机",
+                            f"Only {format_bytes(after_avail)} free; inspect large files or VM images",
+                        ),
                         is_alert=True,
                     )
                 elif delta_avail >= 20 * 1024 * 1024:
                     send_macos_notification(
-                        "内存守护 · 存储已自动优化",
-                        "Memory Guard",
-                        f"已释放 {format_bytes(delta_avail)} · 当前可用 {format_bytes(after_avail)}",
+                        _t("内存守护 · 存储已自动优化", "Memory Guard · Storage Auto-Optimized"),
+                        _t("内存守护", "Memory Guard"),
+                        _t(
+                            f"已释放 {format_bytes(delta_avail)} · 当前可用 {format_bytes(after_avail)}",
+                            f"Freed {format_bytes(delta_avail)} · {format_bytes(after_avail)} available",
+                        ),
                         is_alert=False,
                     )
         return summary
@@ -3047,7 +3337,10 @@ def execute_auto_guard_check(
 
 
 def build_launchd_path_env() -> str:
-    candidates: List[str] = []
+    candidates: List[str] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    for p in [Path("/opt/homebrew/bin"), Path("/usr/local/bin"), HOME / ".local" / "bin", HOME / ".cargo" / "bin"]:
+        if p.is_dir():
+            candidates.append(str(p))
     nvm_nodes = HOME / ".nvm" / "versions" / "node"
     if nvm_nodes.exists():
         for vdir in sorted(nvm_nodes.iterdir(), reverse=True):
@@ -3055,23 +3348,19 @@ def build_launchd_path_env() -> str:
             if b.is_dir():
                 candidates.append(str(b))
                 break
-    for p in [HOME / ".local" / "bin", HOME / ".cargo" / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]:
-        if p.is_dir():
-            candidates.append(str(p))
-    candidates.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"])
     return ":".join(dict.fromkeys(candidates))
 
 
 def is_guard_agent_loaded() -> bool:
     uid = os.getuid()
-    rc, _, _ = run_cmd_capture(["launchctl", "print", f"gui/{uid}/{GUARD_PLIST_LABEL}"], timeout=5)
+    rc, _, _ = run_cmd_capture(["/bin/launchctl", "print", f"gui/{uid}/{GUARD_PLIST_LABEL}"], timeout=5)
     return rc == 0
 
 
 def sync_guard_mute_file(cfg: Dict[str, object], state: Dict[str, object]) -> None:
     ensure_config_dir()
     if not cfg.get("enabled", True):
-        GUARD_MUTE_FILE.write_text("9999999999 0\n", encoding="utf-8")
+        atomic_write_text(GUARD_MUTE_FILE, "9999999999 0\n")
         return
     cb_ep = int(state.get("circuit_until_epoch", 0)) if state.get("circuit_open") else 0
     cd_ep = int(state.get("cooldown_until_epoch", 0))
@@ -3084,8 +3373,8 @@ def sync_guard_mute_file(cfg: Dict[str, object], state: Dict[str, object]) -> No
         else:
             last_after = int(state.get("last_after_bytes", 0))
             retrigger_below = max(0, last_after - 1536 * 1024 * 1024) if last_after > 0 else 0
-        GUARD_MUTE_FILE.write_text(f"{until_ep} {retrigger_below}\n", encoding="utf-8")
-    elif GUARD_MUTE_FILE.exists():
+        atomic_write_text(GUARD_MUTE_FILE, f"{until_ep} {retrigger_below}\n")
+    elif GUARD_MUTE_FILE.exists() or GUARD_MUTE_FILE.is_symlink():
         try:
             GUARD_MUTE_FILE.unlink()
         except OSError:
@@ -3093,8 +3382,13 @@ def sync_guard_mute_file(cfg: Dict[str, object], state: Dict[str, object]) -> No
 
 
 def compile_guard_gate_binary() -> Optional[Path]:
+    # Prefer the pre-compiled, code-signed binary shipped inside /Applications/内存守护.app
+    script_bundled_gate = Path(__file__).resolve().parent.parent.parent / "MacOS" / "disk_guard_gate"
+    for signed_candidate in (script_bundled_gate, BUNDLED_GUARD_GATE_BIN):
+        if signed_candidate.exists() and os.access(signed_candidate, os.X_OK):
+            return signed_candidate
     c_src = Path(__file__).resolve().parent / "disk_guard_gate.c"
-    cc_bin = shutil.which("cc") or "/usr/bin/cc"
+    cc_bin = "/usr/bin/cc" if Path("/usr/bin/cc").exists() else (shutil.which("cc") or "/usr/bin/clang")
     if not c_src.exists() or not Path(cc_bin).exists():
         return None
     GUARD_GATE_BIN.parent.mkdir(parents=True, exist_ok=True)
@@ -3149,13 +3443,13 @@ def install_guard_launch_agent(cfg: Dict[str, object]) -> Tuple[bool, str]:
     uid = os.getuid()
     for legacy_plist in GUARD_PLIST_PATH.parent.glob("*.macos-disk-guard.plist"):
         if legacy_plist != GUARD_PLIST_PATH:
-            run_cmd_capture(["launchctl", "bootout", f"gui/{uid}/{legacy_plist.stem}"], timeout=5)
+            run_cmd_capture(["/bin/launchctl", "bootout", f"gui/{uid}/{legacy_plist.stem}"], timeout=5)
             try:
                 legacy_plist.unlink()
             except OSError:
                 pass
-    run_cmd_capture(["launchctl", "bootout", f"gui/{uid}/{GUARD_PLIST_LABEL}"], timeout=8)
-    rc, out, err = run_cmd_capture(["launchctl", "bootstrap", f"gui/{uid}", str(GUARD_PLIST_PATH)], timeout=8)
+    run_cmd_capture(["/bin/launchctl", "bootout", f"gui/{uid}/{GUARD_PLIST_LABEL}"], timeout=8)
+    rc, out, err = run_cmd_capture(["/bin/launchctl", "bootstrap", f"gui/{uid}", str(GUARD_PLIST_PATH)], timeout=8)
     if rc != 0:
         return False, err or out or f"launchctl bootstrap failed ({rc})"
     return True, f"Loaded {GUARD_PLIST_LABEL} (every {interval_sec}s via {probe_desc})"
@@ -3163,7 +3457,7 @@ def install_guard_launch_agent(cfg: Dict[str, object]) -> Tuple[bool, str]:
 
 def uninstall_guard_launch_agent() -> Tuple[bool, str]:
     uid = os.getuid()
-    run_cmd_capture(["launchctl", "bootout", f"gui/{uid}/{GUARD_PLIST_LABEL}"], timeout=8)
+    run_cmd_capture(["/bin/launchctl", "bootout", f"gui/{uid}/{GUARD_PLIST_LABEL}"], timeout=8)
     if GUARD_PLIST_PATH.exists():
         GUARD_PLIST_PATH.unlink()
         return True, f"Unloaded and removed {GUARD_PLIST_PATH}"
@@ -3296,7 +3590,7 @@ def cmd_guard(args: argparse.Namespace) -> int:
         if not GUARD_UI_APP.exists():
             print(f"Error: {GUARD_UI_APP} not installed.", file=sys.stderr)
             return 1
-        run_cmd_capture(["open", "-a", str(GUARD_UI_APP)], timeout=5)
+        run_cmd_capture(["/usr/bin/open", "-a", str(GUARD_UI_APP)], timeout=5)
         print(f"Opened {GUARD_UI_APP}")
         return 0
 
@@ -3304,9 +3598,12 @@ def cmd_guard(args: argparse.Namespace) -> int:
         avail = fast_available_bytes("/")
         last_delta = int(state.get("last_delta_bytes", 0)) or 2269196288
         send_macos_notification(
-            "内存守护 · 存储已自动优化",
-            "Memory Guard",
-            f"已释放 {format_bytes(last_delta)} · 当前可用 {format_bytes(avail)}",
+            _t("内存守护 · 存储已自动优化", "Memory Guard · Storage Auto-Optimized"),
+            _t("内存守护", "Memory Guard"),
+            _t(
+                f"已释放 {format_bytes(last_delta)} · 当前可用 {format_bytes(avail)}",
+                f"Freed {format_bytes(last_delta)} · {format_bytes(avail)} available",
+            ),
             is_alert=getattr(args, "alert", False),
         )
         print("Triggered native top-right Memory Guard banner.")
@@ -3316,17 +3613,22 @@ def cmd_guard(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    lang_choices = ["auto", "zh", "zh-Hans", "en"]
+    sub_lang_parent = argparse.ArgumentParser(add_help=False)
+    sub_lang_parent.add_argument("--lang", choices=lang_choices, default=argparse.SUPPRESS, help="Output language")
+
     p = argparse.ArgumentParser(
         prog="mac_cleaner.py",
         description="APFS-aware, white-box macOS junk scanner and safe cleaner.",
     )
+    p.add_argument("--lang", choices=lang_choices, default=None, help="Output language (auto, zh, en)")
     sub = p.add_subparsers(dest="command", required=True)
 
-    p_ov = sub.add_parser("overview", help="Read-only macOS disk & key directory overview")
+    p_ov = sub.add_parser("overview", parents=[sub_lang_parent], help="Read-only macOS disk & key directory overview")
     p_ov.add_argument("--json", action="store_true", help="Output JSON")
     p_ov.set_defaults(func=cmd_overview)
 
-    p_sc = sub.add_parser("scan", help="Read-only categorized scan with risk tiers (L1/L2/L3)")
+    p_sc = sub.add_parser("scan", parents=[sub_lang_parent], help="Read-only categorized scan with risk tiers (L1/L2/L3)")
     p_sc.add_argument(
         "--categories",
         default="all",
@@ -3337,34 +3639,35 @@ def build_parser() -> argparse.ArgumentParser:
     p_sc.add_argument("--json", action="store_true", help="Output JSON")
     p_sc.set_defaults(func=cmd_scan)
 
-    p_cl = sub.add_parser("clean", help="Clean selected L1/L2 item IDs from last_scan.json")
+    p_cl = sub.add_parser("clean", parents=[sub_lang_parent], help="Clean selected L1/L2 item IDs from last_scan.json")
     p_cl.add_argument("--ids", required=True, help="Comma-separated item IDs from scan")
     p_cl.add_argument("--mode", choices=["trash", "delete"], default="trash", help="File deletion mode (default: trash)")
     p_cl.add_argument("--include-running", action="store_true", help="Allow cleaning items whose app appears running")
+    p_cl.add_argument("--allow-stale-manifest", action="store_true", help="Allow manifest older than 60 minutes")
     p_cl.add_argument("--dry-run", action="store_true", help="Preview without modifying disk")
     p_cl.add_argument("--confirm", action="store_true", help="Required flag to actually execute cleanup")
     p_cl.add_argument("--progress-stderr", action="store_true", help="Stream live __MG_PROG__ telemetry to stderr")
     p_cl.add_argument("--json", action="store_true", help="Output JSON")
     p_cl.set_defaults(func=cmd_clean)
 
-    p_qc = sub.add_parser("quick-clean", help="One-click habit cleanup (permanent delete L1 + safe L2, strict L3/L4/whitelist protection)")
+    p_qc = sub.add_parser("quick-clean", parents=[sub_lang_parent], help="One-click habit cleanup (permanent delete L1 + safe L2, strict L3/L4/whitelist protection)")
     p_qc.add_argument("--min-mb", type=int, default=10, help="Minimum item size in MB (default: 10)")
     p_qc.add_argument("--dry-run", action="store_true", help="Preview what quick-clean would delete without touching disk")
     p_qc.add_argument("--json", action="store_true", help="Output JSON")
     p_qc.set_defaults(func=cmd_quick_clean)
 
-    p_wl = sub.add_parser("whitelist", help="Manage persistent exclusion whitelist")
+    p_wl = sub.add_parser("whitelist", parents=[sub_lang_parent], help="Manage persistent exclusion whitelist")
     p_wl.add_argument("wl_action", choices=["list", "add", "remove"])
     p_wl.add_argument("pattern", nargs="?", default=None)
     p_wl.set_defaults(func=cmd_whitelist)
 
-    p_gd = sub.add_parser("guard", help="Low-disk (<6 GB) unattended background auto-cleaner & LaunchAgent manager")
+    p_gd = sub.add_parser("guard", parents=[sub_lang_parent], help="Low-disk (<6 GB) unattended background auto-cleaner & LaunchAgent manager")
     gd_sub = p_gd.add_subparsers(dest="guard_action", required=True)
 
-    p_g_st = gd_sub.add_parser("status", help="Show auto-guard LaunchAgent, threshold, and circuit-breaker state")
+    p_g_st = gd_sub.add_parser("status", parents=[sub_lang_parent], help="Show auto-guard LaunchAgent, threshold, and circuit-breaker state")
     p_g_st.add_argument("--json", action="store_true")
 
-    p_g_ck = gd_sub.add_parser("check", help="Run one watermark check (triggers safe auto-clean if free < threshold)")
+    p_g_ck = gd_sub.add_parser("check", parents=[sub_lang_parent], help="Run one watermark check (triggers safe auto-clean if free < threshold)")
     p_g_ck.add_argument("--force", action="store_true", help="Force trigger regardless of free space / cooldown")
     p_g_ck.add_argument("--dry-run", action="store_true", help="Preview unattended cleanup without deleting")
     p_g_ck.add_argument("--quiet", action="store_true", help="Suppress macOS desktop notification")
@@ -3372,7 +3675,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_g_ck.add_argument("--threshold-gb", type=float, default=None, help="Temporary threshold override in GB")
     p_g_ck.add_argument("--json", action="store_true")
 
-    p_g_in = gd_sub.add_parser("install", help="Configure and enable background LaunchAgent")
+    p_g_in = gd_sub.add_parser("install", parents=[sub_lang_parent], help="Configure and enable background LaunchAgent")
     p_g_in.add_argument("--threshold-gb", type=float, default=None, help="Trigger threshold in GB (default: 6.0)")
     p_g_in.add_argument("--recover-gb", type=float, default=None, help="Hysteresis reset watermark in GB (default: 6.5)")
     p_g_in.add_argument("--interval-sec", type=int, default=None, help="Check interval in seconds (default: 300)")
@@ -3382,12 +3685,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_g_in.add_argument("--notify", dest="notify", action="store_true", default=None)
     p_g_in.add_argument("--no-notify", dest="notify", action="store_false")
 
-    gd_sub.add_parser("uninstall", help="Unload and remove background LaunchAgent")
-    gd_sub.add_parser("pause", help="Temporarily pause auto-guard triggers")
-    gd_sub.add_parser("resume", help="Resume auto-guard triggers")
-    gd_sub.add_parser("reset", help="Reset active cooldown and circuit breaker")
-    gd_sub.add_parser("history", help="Open native macOS Cleanup History window (/Applications/储存空间.app)")
-    p_g_tb = gd_sub.add_parser("test-banner", help="Trigger a live preview of the top-right native macOS banner")
+    gd_sub.add_parser("uninstall", parents=[sub_lang_parent], help="Unload and remove background LaunchAgent")
+    gd_sub.add_parser("pause", parents=[sub_lang_parent], help="Temporarily pause auto-guard triggers")
+    gd_sub.add_parser("resume", parents=[sub_lang_parent], help="Resume auto-guard triggers")
+    gd_sub.add_parser("reset", parents=[sub_lang_parent], help="Reset active cooldown and circuit breaker")
+    gd_sub.add_parser("history", parents=[sub_lang_parent], help="Open native macOS Cleanup History window (/Applications/内存守护.app)")
+    p_g_tb = gd_sub.add_parser("test-banner", parents=[sub_lang_parent], help="Trigger a live preview of the top-right native macOS banner")
     p_g_tb.add_argument("--alert", action="store_true", help="Preview low-disk alert style")
     p_gd.set_defaults(func=cmd_guard)
 
@@ -3397,6 +3700,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    set_cli_language(getattr(args, "lang", None))
     return int(args.func(args))
 
 

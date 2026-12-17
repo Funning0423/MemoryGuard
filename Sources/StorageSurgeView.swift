@@ -13,10 +13,10 @@ enum SurgeTimeWindow: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .hours24: return "近 24 小时"
-        case .days3: return "近 3 天"
-        case .days7: return "近 7 天"
-        case .sinceBaseline: return "距基线净增长 Δ"
+        case .hours24: return L("近 24 小时", "24 Hours")
+        case .days3: return L("近 3 天", "3 Days")
+        case .days7: return L("近 7 天", "7 Days")
+        case .sinceBaseline: return L("距基线 Δ", "Baseline Δ")
         }
     }
 
@@ -37,8 +37,8 @@ enum SurgeSubTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .hotDirs: return "暴增目录定位"
-        case .recentBigFiles: return "近期新增大文件"
+        case .hotDirs: return L("暴增目录定位", "Surging Folders")
+        case .recentBigFiles: return L("近期新增大文件", "Recent Large Files")
         }
     }
 }
@@ -50,14 +50,12 @@ struct SurgeRecentFile: Identifiable {
     let sizeBytes: Int64
     let eventEpoch: Int64
     let safety: SubItemCleanSafety
-    let tagLabel: String
+    var tagLabel: String { safety.badgeTitle }
 }
 
 struct SurgeBucketRecord: Identifiable {
     var id: String { path }
     let path: String
-    let displayTitle: String
-    let categoryTag: String
     let safety: SubItemCleanSafety
     var bytes24h: Int64
     var bytes3d: Int64
@@ -65,6 +63,16 @@ struct SurgeBucketRecord: Identifiable {
     var totalCurrentBytes: Int64
     var baselineDeltaBytes: Int64
     var recentFiles: [SurgeRecentFile]
+
+    var displayTitle: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return SurgePathClassifier.friendlyBucketMeta(for: path, home: home).0
+    }
+
+    var categoryTag: String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return SurgePathClassifier.friendlyBucketMeta(for: path, home: home).1
+    }
 
     func growthBytes(for win: SurgeTimeWindow) -> Int64 {
         switch win {
@@ -79,11 +87,11 @@ struct SurgeBucketRecord: Identifiable {
 enum SurgePathClassifier {
     static func relativeTimeText(epoch: Int64, now: Int64) -> String {
         let diff = max(0, now - epoch)
-        if diff < 60 { return "刚刚" }
-        if diff < 3600 { return "\(diff / 60) 分钟前" }
-        if diff < 86_400 { return "\(diff / 3600) 小时前" }
+        if diff < 60 { return L("刚刚", "Just now") }
+        if diff < 3600 { return L("\(diff / 60) 分钟前", "\(diff / 60)m ago") }
+        if diff < 86_400 { return L("\(diff / 3600) 小时前", "\(diff / 3600)h ago") }
         let days = diff / 86_400
-        return "\(days) 天前"
+        return L("\(days) 天前", "\(days)d ago")
     }
 
     static func bucketRoot(for filePath: String, home: String, darwinCache: String?, darwinTemp: String?) -> String {
@@ -142,25 +150,25 @@ enum SurgePathClassifier {
         let low = bucketPath.lowercased()
 
         if low.contains("com.tencent.weworkmac") {
-            return ("企业微信沙盒数据 · \(last)", "即时通讯数据/缓存", .archivalOrDeps)
+            return (L("企业微信沙盒数据 · \(last)", "WeCom Sandbox · \(last)"), L("即时通讯数据/缓存", "Messaging Data/Cache"), .archivalOrDeps)
         }
         if low.contains("com.tencent.xinwechat") {
-            return ("微信沙盒数据 · \(last)", "即时通讯数据/缓存", .archivalOrDeps)
+            return (L("微信沙盒数据 · \(last)", "WeChat Sandbox · \(last)"), L("即时通讯数据/缓存", "Messaging Data/Cache"), .archivalOrDeps)
         }
         if low.contains("/.gemini/antigravity/brain") {
-            return ("Antigravity 会话产物 (brain)", "AI 截图/录制/临时产物", .archivalOrDeps)
+            return (L("Antigravity 会话产物 (brain)", "Antigravity Session Artifacts (brain)"), L("AI 截图/录制/临时产物", "AI Artifacts & Recordings"), .archivalOrDeps)
         }
         if low.contains("/.codex/") {
-            return ("Codex 本地数据 · \(last)", "AI 会话与工作区", last == "tmp" ? .safeCache : .archivalOrDeps)
+            return (L("Codex 本地数据 · \(last)", "Codex Local Data · \(last)"), L("AI 会话与工作区", "AI Sessions & Workspaces"), last == "tmp" ? .safeCache : .archivalOrDeps)
         }
         if low.contains("/.hermes/") {
-            return ("Hermes 运行空间 · \(last)", "自动化与日志", last == "logs" ? .safeCache : .archivalOrDeps)
+            return (L("Hermes 运行空间 · \(last)", "Hermes Workspace · \(last)"), L("自动化与日志", "Automation & Logs"), last == "logs" ? .safeCache : .archivalOrDeps)
         }
-        if low.contains("/library/caches/") || low.contains("/private/var/folders/") || low.hasPrefix("/private/tmp") {
-            return ("系统/应用缓存 · \(last)", "临时与编译缓存", .safeCache)
+        if low.contains("/library/caches/") || low.contains("/private/var/folders/") {
+            return (L("系统/应用缓存 · \(last)", "App/System Cache · \(last)"), L("临时与编译缓存", "Temp & Build Cache"), .safeCache)
         }
         if low.contains("/library/logs/") {
-            return ("诊断日志 · \(last)", "应用运行日志", .safeCache)
+            return (L("诊断日志 · \(last)", "Diagnostic Logs · \(last)"), L("应用运行日志", "Application Logs"), .safeCache)
         }
 
         let (safety, _) = AppDirSlimClassifier.classify(url: url, isDir: true)
@@ -169,10 +177,10 @@ enum SurgePathClassifier {
             : bucketPath
         let tag: String
         switch safety {
-        case .safeCache: tag = "缓存与日志"
-        case .rebuildable: tag = "编译/打包产物"
-        case .archivalOrDeps: tag = "依赖与媒体归档"
-        case .coreProtected: tag = "项目或应用数据"
+        case .safeCache: tag = L("缓存与日志", "Cache & Logs")
+        case .rebuildable: tag = L("编译/打包产物", "Build Output")
+        case .archivalOrDeps: tag = L("依赖与媒体归档", "Deps & Archives")
+        case .coreProtected: tag = L("项目或应用数据", "Project / App Data")
         }
         return (shortRel, tag, safety)
     }
@@ -194,6 +202,8 @@ final class StorageSurgeViewModel: ObservableObject {
 
     private static let ufDataless: UInt32 = 0x40000000
     private let scanQueue = DispatchQueue(label: "com.funning0423.memory-guard.surge-scanner", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private var isWorkerBusy: Bool = false
 
     private var snapshotFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -229,14 +239,27 @@ final class StorageSurgeViewModel: ObservableObject {
     }
 
     func runSurgeScan(resetBaselineToCurrent: Bool = false, silentOnlySaveBaseline: Bool = false) {
-        guard !isScanning else { return }
+        stateLock.lock()
+        if isWorkerBusy {
+            stateLock.unlock()
+            return
+        }
+        isWorkerBusy = true
+        stateLock.unlock()
+
         if !silentOnlySaveBaseline {
             isScanning = true
             statusNote = nil
         }
 
         let snapURL = snapshotFileURL
+        let myUid = getuid()
         scanQueue.async { [weak self] in
+            defer {
+                self?.stateLock.lock()
+                self?.isWorkerBusy = false
+                self?.stateLock.unlock()
+            }
             let home = FileManager.default.homeDirectoryForCurrentUser.path
             var cBuf = [CChar](repeating: 0, count: Int(PATH_MAX))
             let darwinCache = confstr(_CS_DARWIN_USER_CACHE_DIR, &cBuf, cBuf.count) > 0 ? String(cString: cBuf) : nil
@@ -255,19 +278,24 @@ final class StorageSurgeViewModel: ObservableObject {
                 var total: Int64 = 0
                 var topFiles: [SurgeRecentFile] = []
             }
+            struct DevIno: Hashable {
+                let dev: dev_t
+                let ino: ino_t
+            }
 
             var aggMap: [String: RawAgg] = [:]
             var bigFiles: [SurgeRecentFile] = []
-            var seenInodes = Set<UInt64>()
+            var seenInodes = Set<DevIno>()
             seenInodes.reserveCapacity(8192)
 
-            var roots: [String] = [home, "/private/tmp"]
+            // Never scan world-writable /private/tmp; stick strictly to user-owned home & per-user Darwin cache/temp!
+            var roots: [String] = [home]
             if let dc = darwinCache { roots.append(dc.hasSuffix("/") ? String(dc.dropLast()) : dc) }
             if let dt = darwinTemp { roots.append(dt.hasSuffix("/") ? String(dt.dropLast()) : dt) }
 
             var stack: [(String, Int)] = roots.map { ($0, 0) }
             while let (cur, depth) = stack.popLast() {
-                if depth > 22 { continue }
+                if depth > 18 { continue }
                 guard let dir = opendir(cur) else { continue }
                 defer { closedir(dir) }
 
@@ -275,21 +303,23 @@ final class StorageSurgeViewModel: ObservableObject {
                     let name = withUnsafePointer(to: ent.pointee.d_name) {
                         $0.withMemoryRebound(to: CChar.self, capacity: Int(ent.pointee.d_namlen) + 1) { String(cString: $0) }
                     }
-                    if name == "." || name == ".." { continue }
+                    if name == "." || name == ".." || name == ".git" || name == ".pnpm-store" { continue }
                     if depth == 0 && name == ".Trash" { continue }
                     let child = cur + "/" + name
-                    if child == "\(home)/Library/CloudStorage" { continue }
+                    if child == "\(home)/Library/CloudStorage" || child == "\(home)/Library/Mobile Documents" { continue }
 
                     var st = stat()
                     if lstat(child, &st) != 0 { continue }
+                    if st.st_uid != myUid { continue }
                     if (st.st_flags & Self.ufDataless) != 0 { continue }
                     let ftype = st.st_mode & S_IFMT
                     if ftype == S_IFLNK { continue }
 
                     if ftype == S_IFDIR {
+                        if name == "node_modules" && depth >= 4 { continue }
                         stack.append((child, depth + 1))
                     } else if ftype == S_IFREG {
-                        if st.st_nlink > 1 && !seenInodes.insert(st.st_ino).inserted { continue }
+                        if st.st_nlink > 1 && !seenInodes.insert(DevIno(dev: st.st_dev, ino: st.st_ino)).inserted { continue }
                         let phys = Int64(st.st_blocks) * 512
                         if phys <= 0 { continue }
 
@@ -306,7 +336,7 @@ final class StorageSurgeViewModel: ObservableObject {
                             if phys >= 2_097_152 {
                                 let u = URL(fileURLWithPath: child)
                                 let (safety, _) = AppDirSlimClassifier.classify(url: u, isDir: false)
-                                let rf = SurgeRecentFile(path: child, name: name, sizeBytes: phys, eventEpoch: evTS, safety: safety, tagLabel: safety.badgeTitle)
+                                let rf = SurgeRecentFile(path: child, name: name, sizeBytes: phys, eventEpoch: evTS, safety: safety)
                                 if entry.topFiles.count < 10 {
                                     entry.topFiles.append(rf)
                                     entry.topFiles.sort { $0.sizeBytes > $1.sizeBytes }
@@ -369,9 +399,9 @@ final class StorageSurgeViewModel: ObservableObject {
                 let prev = savedBuckets[bPath] ?? 0
                 let delta = max(0, agg.total - prev)
                 if agg.b7d < 5_242_880 && delta < 5_242_880 { continue }
-                let (disp, tag, safety) = SurgePathClassifier.friendlyBucketMeta(for: bPath, home: home)
+                let (_, _, safety) = SurgePathClassifier.friendlyBucketMeta(for: bPath, home: home)
                 finalRecords.append(SurgeBucketRecord(
-                    path: bPath, displayTitle: disp, categoryTag: tag, safety: safety,
+                    path: bPath, safety: safety,
                     bytes24h: agg.b24, bytes3d: agg.b3d, bytes7d: agg.b7d,
                     totalCurrentBytes: agg.total, baselineDeltaBytes: delta,
                     recentFiles: agg.topFiles
@@ -385,7 +415,8 @@ final class StorageSurgeViewModel: ObservableObject {
                 self?.baselineFreeBytes = savedBaseFree
                 self?.isScanning = false
                 if resetBaselineToCurrent {
-                    self?.statusNote = "已将当前全盘目录体积记录为新对比基线，后续空间异常上涨将在此精准捕获"
+                    self?.statusNote = L("已将当前全盘目录体积记录为新对比基线，后续空间异常上涨将在此精准捕获",
+                                         "Recorded current disk snapshot as new baseline for future delta tracking")
                 }
             }
         }
@@ -396,12 +427,21 @@ final class StorageSurgeViewModel: ObservableObject {
         let protectedExact: Set<String> = [
             home, "\(home)/Documents", "\(home)/Downloads", "\(home)/Desktop",
             "\(home)/Movies", "\(home)/Pictures", "\(home)/Music", "\(home)/Library",
-            "\(home)/orca", "/private/tmp"
+            "\(home)/orca", "\(home)/Documents/orca-ui", "/private/tmp"
         ]
         if protectedExact.contains(path) { return false }
+        let blockedPrefixes = [
+            "/System", "/Applications", "/Library", "/usr", "/bin", "/sbin", "/etc", "/private/tmp",
+            "\(home)/.ssh", "\(home)/.gnupg", "\(home)/.config",
+            "\(home)/Library/Keychains", "\(home)/Library/Mail", "\(home)/Library/Messages",
+            "\(home)/orca/", "\(home)/Documents/orca-ui"
+        ]
+        for pre in blockedPrefixes where path == pre || path.hasPrefix(pre) { return false }
         if path.hasSuffix("/.git") || path.contains("/.git/") { return false }
-        if path.hasPrefix("/System") || path.hasPrefix("/Applications") { return false }
-        return true
+        var st = stat()
+        guard lstat(path, &st) == 0 else { return false }
+        if (st.st_mode & S_IFMT) == S_IFLNK { return false }
+        return st.st_uid == getuid()
     }
 
     func requestTrash(path: String, title: String, bytes: Int64, immediateIfSafeCache: Bool) {
@@ -415,16 +455,23 @@ final class StorageSurgeViewModel: ObservableObject {
 
     func executeTrash(path: String, title: String, bytes: Int64) {
         guard canSafelyTrashPath(path) else { return }
+        pendingConfirmTrashPath = nil
         let u = URL(fileURLWithPath: path)
-        if (try? FileManager.default.trashItem(at: u, resultingItemURL: nil)) != nil {
-            statusNote = "已将「\(title)」移至废纸篓（\(ByteFmt.string(bytes))，可在废纸篓随时放回）"
-            pendingConfirmTrashPath = nil
-            runSurgeScan(resetBaselineToCurrent: false)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let ok = (try? FileManager.default.trashItem(at: u, resultingItemURL: nil)) != nil
+            if ok {
+                DispatchQueue.main.async {
+                    self?.statusNote = L("已将「\(title)」移至废纸篓（\(ByteFmt.string(bytes))，可在废纸篓随时放回）",
+                                         "Moved \"\(title)\" to Trash (\(ByteFmt.string(bytes)) — restorable anytime)")
+                    self?.runSurgeScan(resetBaselineToCurrent: false)
+                }
+            }
         }
     }
 }
 
 struct StorageSurgeView: View {
+    @ObservedObject private var lang = AppLanguageManager.shared
     @ObservedObject private var vm = StorageSurgeViewModel.shared
     @ObservedObject private var monitor = SystemMonitorEngine.shared
     @ObservedObject var historyVM: HistoryViewModel
@@ -481,13 +528,14 @@ struct StorageSurgeView: View {
         )) {
             let item = vm.pendingConfirmTrashPath ?? ("", "", 0)
             return Alert(
-                title: Text("将「\(item.title)」移至废纸篓？"),
-                message: Text("路径：\(item.path)\n预计释放 \(ByteFmt.string(item.bytes))（移入废纸篓后仍可随时还原）。"),
-                primaryButton: .destructive(Text("移至废纸篓")) {
+                title: Text(L("将「\(item.title)」移至废纸篓？", "Move \"\(item.title)\" to Trash?")),
+                message: Text(L("路径：\(item.path)\n预计释放 \(ByteFmt.string(item.bytes))（移入废纸篓后仍可随时还原）。",
+                                "Path: \(item.path)\nEstimated \(ByteFmt.string(item.bytes)) freed (restorable from Trash).")),
+                primaryButton: .destructive(Text(L("移至废纸篓", "Move to Trash"))) {
                     vm.executeTrash(path: item.path, title: item.title, bytes: item.bytes)
                     historyVM.reload()
                 },
-                secondaryButton: .cancel(Text("取消"))
+                secondaryButton: .cancel(Text(L("取消", "Cancel")))
             )
         }
     }
@@ -496,15 +544,18 @@ struct StorageSurgeView: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text("空间与内存暴增追踪")
+                    Text(L("空间与内存暴增追踪", "Storage & Memory Surge Tracker"))
                         .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
                     if !vm.isScanning && vm.totalWindowGrowthBytes > 0 {
-                        Text("\(vm.selectedWindow.title)暴增 \(ByteFmt.string(vm.totalWindowGrowthBytes))")
+                        Text(L("\(vm.selectedWindow.title)暴增 \(ByteFmt.string(vm.totalWindowGrowthBytes))",
+                               "+\(ByteFmt.string(vm.totalWindowGrowthBytes)) (\(vm.selectedWindow.title))"))
                             .font(.system(size: 11, weight: .semibold, design: .rounded))
                             .foregroundStyle(Color.orange)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(Color.orange.opacity(0.13)))
+                            .fixedSize()
                     }
                 }
                 Text(baselineSubtitleText)
@@ -537,16 +588,17 @@ struct StorageSurgeView: View {
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
             .fixedSize()
 
-            Button("设为新基线") {
+            Button(L("设为新基线", "New Baseline")) {
                 vm.runSurgeScan(resetBaselineToCurrent: true)
                 monitor.resetRamBaseline()
             }
             .controlSize(.small)
             .fixedSize()
             .disabled(vm.isScanning)
-            .help("清理完垃圾后点此记录新基线，下次空间再被吃满时可一键对比出净增长元凶")
+            .help(L("清理完垃圾后点此记录新基线，下次空间再被吃满时可一键对比出净增长元凶",
+                    "Record a fresh baseline snapshot after cleaning to track future net growth"))
 
-            Button("重新扫描") { vm.runSurgeScan() }
+            Button(L("重新扫描", "Rescan")) { vm.runSurgeScan() }
                 .controlSize(.small)
                 .fixedSize()
                 .disabled(vm.isScanning)
@@ -560,23 +612,26 @@ struct StorageSurgeView: View {
         let now = Int64(Date().timeIntervalSince1970)
         if let bts = vm.baselineTimestamp {
             let rel = SurgePathClassifier.relativeTimeText(epoch: bts, now: now)
-            return "穿透扫描常规清理盲区（新生成视频、编译产物、AI 会话与工作区）· 上次基线记录于 \(rel)"
+            return L("穿透扫描常规清理盲区（新生成视频、编译产物、AI 会话与工作区）· 上次基线记录于 \(rel)",
+                     "Scans non-cache blind spots (renders, builds, AI workspaces) · Baseline recorded \(rel)")
         }
-        return "穿透扫描常规清理盲区（新生成视频、编译产物、AI 会话与工作区），精准揪出突然吃满空间的元凶"
+        return L("穿透扫描常规清理盲区（新生成视频、编译产物、AI 会话与工作区），精准揪出突然吃满空间的元凶",
+                 "Pinpoints sudden disk growth across builds, media renders, and AI workspaces")
     }
 
     private var ramSpikeStrip: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("运行内存（RAM）实时高占与异动进程", systemImage: "memorychip")
+                Label(L("运行内存（RAM）实时高占与异动进程", "Live RAM Footprint & Growth Spikes"), systemImage: "memorychip")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("当前压力 \(monitor.memory.pressurePercent)% · Swap \(ByteFmt.compact(monitor.memory.swapUsedBytes))")
+                Text(L("当前压力 \(monitor.memory.pressurePercent)% · Swap \(ByteFmt.compact(monitor.memory.swapUsedBytes))",
+                       "Pressure \(monitor.memory.pressurePercent)% · Swap \(ByteFmt.compact(monitor.memory.swapUsedBytes))"))
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(monitor.memory.pressurePercent >= 68 ? Color.orange : .secondary)
-                Button(monitor.isReclaimingMemory ? "释放中…" : "一键释放空闲内存") {
+                Button(monitor.isReclaimingMemory ? L("释放中…", "Reclaiming…") : L("一键释放空闲内存", "Reclaim Cache")) {
                     monitor.reclaimInactiveMemory()
                 }
                 .controlSize(.mini)
@@ -611,7 +666,8 @@ struct StorageSurgeView: View {
                                 .foregroundStyle(Color.accentColor)
                         }
                         .buttonStyle(.plain)
-                        .help("问问 AI：为什么占用这么高、能不能关")
+                        .help(L("问问 AI：为什么占用这么高、能不能关", "Ask AI: Role & quit impact"))
+                        .accessibilityLabel(L("问 AI", "Ask AI"))
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
@@ -640,7 +696,7 @@ struct StorageSurgeView: View {
                     .buttonStyle(.plain)
                 }
                 Spacer()
-                Text("点击任意暴增目录可展开查看近期新增的具体文件")
+                Text(L("点击任意暴增目录可展开查看近期新增的具体文件", "Click any folder to inspect newly added files"))
                     .font(.system(size: 11))
                     .foregroundStyle(.tertiary)
             }
@@ -680,8 +736,8 @@ struct StorageSurgeView: View {
                 .font(.system(size: 32))
                 .foregroundStyle(Color.green)
             Text(vm.selectedWindow == .sinceBaseline
-                 ? "自上次基线快照以来，尚无新增超过 10 MB 的异常膨胀目录"
-                 : "在所选时间范围内未发现明显暴增的大目录或大文件")
+                 ? L("自上次基线快照以来，尚无新增超过 10 MB 的异常膨胀目录", "No directories have grown by ≥ 10 MB since last baseline")
+                 : L("在所选时间范围内未发现明显暴增的大目录或大文件", "No significant folder or file surges in this time window"))
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.secondary)
         }
@@ -724,7 +780,8 @@ struct StorageSurgeView: View {
                             .padding(.vertical, 1)
                             .background(Capsule().fill(bucket.safety.badgeColor.opacity(0.13)))
                     }
-                    Text("\(bucket.path) · 当前目录总计 \(ByteFmt.compact(bucket.totalCurrentBytes))")
+                    Text(L("\(bucket.path) · 当前目录总计 \(ByteFmt.compact(bucket.totalCurrentBytes))",
+                           "\(bucket.path) · Current Total \(ByteFmt.compact(bucket.totalCurrentBytes))"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
@@ -738,13 +795,13 @@ struct StorageSurgeView: View {
                         .font(.system(size: 13.5, weight: .bold, design: .rounded))
                         .monospacedDigit()
                         .foregroundStyle(growth >= 524_288_000 ? Color.orange : .primary)
-                    Text("\(vm.selectedWindow.title)新增")
+                    Text(L("\(vm.selectedWindow.title)新增", "Added (\(vm.selectedWindow.title))"))
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                 }
 
                 if vm.canSafelyTrashPath(bucket.path) && bucket.safety.autoSlimEligible {
-                    Button("清理") {
+                    Button(L("清理", "Trash")) {
                         vm.requestTrash(path: bucket.path, title: bucket.displayTitle, bytes: bucket.totalCurrentBytes, immediateIfSafeCache: false)
                     }
                     .controlSize(.mini)
@@ -755,7 +812,8 @@ struct StorageSurgeView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .help("在访达中定位该目录")
+                .help(L("在访达中定位该目录", "Reveal folder in Finder"))
+                .accessibilityLabel(L("在访达中定位该目录", "Reveal folder in Finder"))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -769,7 +827,8 @@ struct StorageSurgeView: View {
             if isExp {
                 Divider().padding(.leading, 14)
                 if matchingFiles.isEmpty {
-                    Text("该目录增长主要由大量碎小文件（如依赖包、编译缓存块或数据库增量）累积产生，可点击右侧文件夹图标或在「应用卸载」中逐级细分")
+                    Text(L("该目录增长主要由大量碎小文件（如依赖包、编译缓存块或数据库增量）累积产生，可点击右侧文件夹图标或在「应用卸载」中逐级细分",
+                           "Growth is driven by many small files (dependencies, cache blocks, or DB WALs) — click the folder icon or drill down in Uninstaller"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 40)
@@ -828,7 +887,7 @@ struct StorageSurgeView: View {
                 .foregroundStyle(rf.sizeBytes >= 524_288_000 ? Color.orange : .secondary)
 
             if vm.canSafelyTrashPath(rf.path) && rf.safety != .coreProtected {
-                Button("移至废纸篓") {
+                Button(L("移至废纸篓", "Move to Trash")) {
                     vm.requestTrash(path: rf.path, title: rf.name, bytes: rf.sizeBytes, immediateIfSafeCache: false)
                 }
                 .controlSize(.mini)
@@ -839,7 +898,8 @@ struct StorageSurgeView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
-            .help("在访达中定位该文件")
+            .help(L("在访达中定位该文件", "Reveal file in Finder"))
+            .accessibilityLabel(L("在访达中定位该文件", "Reveal file in Finder"))
         }
         .padding(.leading, indented ? 40 : 14)
         .padding(.trailing, 14)

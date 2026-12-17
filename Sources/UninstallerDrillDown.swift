@@ -10,10 +10,10 @@ enum SubItemCleanSafety: String {
 
     var badgeTitle: String {
         switch self {
-        case .safeCache: return "可安全清理"
-        case .rebuildable: return "构建产物 · 可重编"
-        case .archivalOrDeps: return "依赖/归档 · 按需瘦身"
-        case .coreProtected: return "核心源码/数据 · 保护"
+        case .safeCache: return L("可安全清理", "Safe Cache")
+        case .rebuildable: return L("构建产物 · 可重编", "Build Output")
+        case .archivalOrDeps: return L("依赖/归档 · 按需瘦身", "Deps / Archive")
+        case .coreProtected: return L("核心源码/数据 · 保护", "Core Data · Locked")
         }
     }
 
@@ -39,7 +39,10 @@ struct DrillSubNode: Identifiable {
     let sizeBytes: Int64
     let modifiedAt: Date?
     let safety: SubItemCleanSafety
-    let reasonNote: String
+
+    var reasonNote: String {
+        AppDirSlimClassifier.classify(url: url, isDir: isDirectory).1
+    }
 }
 
 enum AppDirSlimClassifier {
@@ -79,66 +82,63 @@ enum AppDirSlimClassifier {
         let fullLow = url.path.lowercased()
         let ext = url.pathExtension.lowercased()
 
-        // Never mark .git or inside .git as auto-cleanable
         if low == ".git" || fullLow.contains("/.git/") {
-            return (.coreProtected, "Git 版本历史仓库，切勿直接删除")
+            return (.coreProtected, L("Git 版本历史仓库，切勿直接删除", "Git history repository — protected"))
         }
 
-        // Virtual Machine / Emulator package & internal disk/RAM state classification
         if ["pvm", "pvmz", "macvm", "vmwarevm", "utm"].contains(ext) {
-            return (.archivalOrDeps, "虚拟机完整镜像包，可点击左侧箭头继续展开查看内部磁盘与挂起内存文件")
+            return (.archivalOrDeps, L("虚拟机完整镜像包，可点击左侧箭头继续展开查看内部磁盘与挂起内存文件", "VM bundle — expand to inspect virtual disks & suspended RAM"))
         }
         if ["hdd", "vdi", "vmdk", "qcow2", "hds"].contains(ext) {
-            return (.coreProtected, "虚拟机核心系统硬盘数据（含虚拟机内全部系统与文件），除非弃用该虚拟机否则请保留")
+            return (.coreProtected, L("虚拟机核心系统硬盘数据（含虚拟机内全部文件），除非弃用该虚拟机否则请保留", "Primary VM virtual disk — keep unless retiring this VM"))
         }
         if ["mem", "sav", "vmem", "vmss"].contains(ext) {
-            return (.coreProtected, "虚拟机休眠/挂起运行内存快照（启动虚拟机后执行正常『关机』即可自动释放此空间，勿直接强删）")
+            return (.coreProtected, L("虚拟机休眠/挂起内存快照（启动虚拟机后正常关机即可自动释放）", "VM suspended RAM state (shut down VM cleanly inside guest OS to reclaim)"))
         }
         if ["pvs", "pvi", "vmx", "vbox", "nvram"].contains(ext) || low.hasPrefix("nvram.") {
-            return (.coreProtected, "虚拟机硬件引导与配置文件，建议保留")
+            return (.coreProtected, L("虚拟机硬件引导与配置文件，建议保留", "VM hardware & boot configuration — keep"))
         }
 
         if isDir {
             if safeExactDirs.contains(low) || low.hasSuffix("cache") || low.hasSuffix("caches") || low.hasSuffix("_logs") {
-                return (.safeCache, "运行缓存或诊断日志，清理后应用会自动按需重建")
+                return (.safeCache, L("运行缓存或诊断日志，清理后应用会自动按需重建", "Runtime cache or logs — regenerates automatically"))
             }
             if low == "service worker" && (fullLow.contains("application support") || fullLow.contains("containers")) {
-                return (.safeCache, "内置浏览器离线缓存，可安全释放")
+                return (.safeCache, L("内置浏览器离线缓存，可安全释放", "Embedded WebView Service Worker cache — safe to clean"))
             }
             if rebuildableDirs.contains(low) {
-                return (.rebuildable, "本地编译/打包产物目录，删除后可随时重新编译生成")
+                return (.rebuildable, L("本地编译/打包产物目录，删除后可随时重新编译生成", "Local build output directory — rebuildable anytime"))
             }
             if archivalOrDepsDirs.contains(low) {
                 if low == "node_modules" || low == ".venv" || low == "venv" || low == "pods" {
-                    return (.archivalOrDeps, "项目第三方依赖包，清理后需执行 install 重新安装")
+                    return (.archivalOrDeps, L("项目第三方依赖包，清理后需执行 install 重新安装", "Third-party dependencies — requires reinstall after cleaning"))
                 }
                 if ["images", "videos", "files", "image", "video", "file", "voice"].contains(low) && fullLow.contains("containers/com.tencent") {
-                    return (.archivalOrDeps, "聊天已下载媒体/办公文件本地副本（文字记录不受影响）")
+                    return (.archivalOrDeps, L("聊天已下载媒体/办公文件本地副本（文字记录不受影响）", "Locally downloaded chat media/files (chat text remains intact)"))
                 }
-                return (.archivalOrDeps, "历史会话归档或本地备份副本，确认无需回溯后可清理")
+                return (.archivalOrDeps, L("历史会话归档或本地备份副本，确认无需回溯后可清理", "Session archives or local backups — review before cleaning"))
             }
             if coreProtectedDirs.contains(low) {
-                return (.coreProtected, "核心源码、登录态或主数据库目录，建议保留")
+                return (.coreProtected, L("核心源码、登录态或主数据库目录，建议保留", "Core source code, session state, or primary database — keep"))
             }
-            // Wrapper directories (like Sandbox Container Data / Library / Documents)
             if ["data", "library", "documents", "application support", "containers"].contains(low) {
-                return (.coreProtected, "复合容器目录，请点击左侧箭头继续向下展开细分")
+                return (.coreProtected, L("复合容器目录，请点击左侧箭头继续向下展开细分", "Composite container — click arrow to drill down further"))
             }
-            return (.coreProtected, "业务或工作区子目录，建议点击展开查看下级缓存与产物")
+            return (.coreProtected, L("业务或工作区子目录，建议点击展开查看下级缓存与产物", "Workspace subfolder — expand to inspect nested caches"))
         } else {
             if ["log", "old", "bak", "tmp", "dmp", "ips", "crash", "diag"].contains(ext) || low.hasSuffix(".log.gz") || low == ".ds_store" {
-                return (.safeCache, "日志或临时转储文件，可安全清理")
+                return (.safeCache, L("日志或临时转储文件，可安全清理", "Log or temporary dump file — safe to clean"))
             }
             if ["dmg", "pkg", "ipa"].contains(ext) || low.hasSuffix(".app.zip") || low.hasSuffix(".blockmap") {
-                return (.rebuildable, "本地打包镜像/安装包产物，安装或分发后可清理")
+                return (.rebuildable, L("本地打包镜像/安装包产物，安装或分发后可清理", "Packaged installer artifact — safe to remove once installed"))
             }
             if ["mp4", "mov", "mkv", "webm", "wav", "zip", "tar", "gz", "tgz"].contains(ext) {
-                return (.archivalOrDeps, "大体积媒体或归档包，确认已备份后可按需清理")
+                return (.archivalOrDeps, L("大体积媒体或归档包，确认已备份后可按需清理", "Large media or archive file — verify backup before cleaning"))
             }
             if ["sqlite", "sqlite3", "db", "wal", "shm", "plist", "json", "toml", "env", "swift", "ts", "tsx", "py", "rs", "go", "c", "h", "md"].contains(ext) {
-                return (.coreProtected, "源码、配置或数据库文件，建议保留")
+                return (.coreProtected, L("源码、配置或数据库文件，建议保留", "Source code, config, or database file — keep"))
             }
-            return (.coreProtected, "常规数据文件，建议核对后再处理")
+            return (.coreProtected, L("常规数据文件，建议核对后再处理", "Regular data file — review before removing"))
         }
     }
 }
@@ -164,55 +164,47 @@ enum AppDirSlimScanner {
             return []
         }
 
+        let filteredEntries = rawEntries.filter { $0.lastPathComponent != ".DS_Store" }
         let lock = NSLock()
         var nodes: [DrillSubNode] = []
-        let group = DispatchGroup()
-        let sem = DispatchSemaphore(value: 4)
 
-        for childURL in rawEntries {
-            if childURL.lastPathComponent == ".DS_Store" { continue }
-            group.enter()
-            DispatchQueue.global(qos: .userInitiated).async {
-                sem.wait()
-                defer { sem.signal(); group.leave() }
+        DispatchQueue.concurrentPerform(iterations: filteredEntries.count) { idx in
+            let childURL = filteredEntries[idx]
+            var st = stat()
+            guard lstat(childURL.path, &st) == 0 else { return }
+            let ftype = st.st_mode & S_IFMT
+            if ftype == S_IFLNK { return }
+            let isDir = (ftype == S_IFDIR)
 
-                var st = stat()
-                guard lstat(childURL.path, &st) == 0 else { return }
-                let ftype = st.st_mode & S_IFMT
-                if ftype == S_IFLNK { return }
-                let isDir = (ftype == S_IFDIR)
+            let sz = FastDiskSizer.physicalSize(of: childURL, maxDepth: 22)
+            guard sz >= minBytes else { return }
 
-                let sz = FastDiskSizer.physicalSize(of: childURL, maxDepth: 22)
-                guard sz >= minBytes else { return }
+            let modDate = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
+            let (safety, _) = AppDirSlimClassifier.classify(url: childURL, isDir: isDir)
+            let dispName = (targetRoot.path != dirURL.path)
+                ? "Data/" + childURL.lastPathComponent
+                : childURL.lastPathComponent
 
-                let modDate = Date(timeIntervalSince1970: TimeInterval(st.st_mtimespec.tv_sec))
-                let (safety, note) = AppDirSlimClassifier.classify(url: childURL, isDir: isDir)
-                let dispName = (targetRoot.path != dirURL.path)
-                    ? "Data/" + childURL.lastPathComponent
-                    : childURL.lastPathComponent
-
-                let node = DrillSubNode(
-                    id: childURL.path,
-                    name: dispName,
-                    url: childURL,
-                    isDirectory: isDir,
-                    sizeBytes: sz,
-                    modifiedAt: modDate,
-                    safety: safety,
-                    reasonNote: note
-                )
-                lock.lock()
-                nodes.append(node)
-                lock.unlock()
-            }
+            let node = DrillSubNode(
+                id: childURL.path,
+                name: dispName,
+                url: childURL,
+                isDirectory: isDir,
+                sizeBytes: sz,
+                modifiedAt: modDate,
+                safety: safety
+            )
+            lock.lock()
+            nodes.append(node)
+            lock.unlock()
         }
-        group.wait()
         nodes.sort { $0.sizeBytes > $1.sizeBytes }
         return Array(nodes.prefix(40))
     }
 }
 
 struct DrillSubTreeView: View {
+    @ObservedObject private var lang = AppLanguageManager.shared
     @ObservedObject var vm: UninstallerViewModel
     let parentPath: String
     let depth: Int
@@ -225,14 +217,14 @@ struct DrillSubTreeView: View {
             if isLoading {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.mini)
-                    Text("正在深度剖析子目录真实物理体积与可清理项…")
+                    Text(L("正在深度剖析子目录真实物理体积与可清理项…", "Analyzing nested folder sizes & cleanable items…"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
                 .padding(.leading, CGFloat(28 + depth * 18))
                 .padding(.vertical, 7)
             } else if children.isEmpty {
-                Text("此目录下无大于 256 KB 的独立子项（或受系统沙盒隐私限制）")
+                Text(L("此目录下无大于 256 KB 的独立子项（或受系统沙盒隐私限制）", "No sub-items ≥ 256 KB (or restricted by macOS sandbox privacy)"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                     .padding(.leading, CGFloat(28 + depth * 18))
@@ -261,9 +253,10 @@ struct DrillSubTreeView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.tertiary)
                     .frame(width: 16)
-                    .help("核心源码、配置或主数据库，默认锁定防止误删；若为复合目录可点击继续向下展开")
+                    .help(L("核心源码、配置或主数据库，默认锁定防止误删；若为复合目录可点击继续向下展开",
+                            "Core source, config, or database locked for safety; click folder rows to drill down"))
             } else {
-                Toggle("", isOn: Binding(
+                Toggle(node.name, isOn: Binding(
                     get: { isChecked },
                     set: { on in vm.setSubNodeChecked(node, checked: on) }
                 ))
@@ -315,7 +308,8 @@ struct DrillSubTreeView: View {
             }
             .buttonStyle(.plain)
             .foregroundStyle(.tertiary)
-            .help("在访达中定位")
+            .help(L("在访达中定位", "Reveal in Finder"))
+            .accessibilityLabel(L("在访达中定位", "Reveal in Finder"))
         }
         .padding(.leading, CGFloat(16 + depth * 18))
         .padding(.trailing, 12)

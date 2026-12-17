@@ -318,7 +318,8 @@ struct SentinelPrescriptionDeckView: View {
                                 Text(item.reason)
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
 
                             Spacer(minLength: 8)
@@ -327,12 +328,14 @@ struct SentinelPrescriptionDeckView: View {
                                 .font(.system(size: 12, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(item.kind.badgeColor)
+                                .fixedSize()
 
                             Button(item.isRendererOnlyRecycle ? L("仅回收渲染器", "Recycle Renderers") : L("定点处置", "Resolve")) {
                                 sentinel.healAnomaly(item)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
+                            .fixedSize()
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 7)

@@ -63,7 +63,7 @@ struct SystemDashboardView: View {
                 SentinelPrescriptionDeckView()
                 HStack(alignment: .top, spacing: 16) {
                     memoryBreakdownCard
-                        .frame(width: 304)
+                        .frame(width: 284)
                     appMemoryLeaderboardCard
                         .frame(maxWidth: .infinity)
                 }
@@ -152,11 +152,13 @@ struct SystemDashboardView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 2)
                 if let actTitle = actionTitle, let act = action {
                     Button(actTitle, action: act)
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
+                        .fixedSize()
                         .disabled(actionDisabled)
                 }
             }
@@ -243,14 +245,16 @@ extension SystemDashboardView {
                            "Click any row to inspect subprocesses · Click Ask AI or right-click to check role & quit impact"))
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 Button(action: { monitor.refreshAll() }) {
                     Label(L("刷新", "Refresh"), systemImage: "arrow.clockwise")
                         .font(.system(size: 11.5))
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .fixedSize()
             }
 
             VStack(spacing: 0) {
@@ -297,6 +301,7 @@ extension SystemDashboardView {
                         Text(app.name)
                             .font(.system(size: 12.5, weight: .medium))
                             .lineLimit(1)
+                            .layoutPriority(1)
                         if let badge = app.anomalyBadge {
                             Text(badge.badgeText)
                                 .font(.system(size: 9.5, weight: .semibold))
@@ -364,6 +369,7 @@ extension SystemDashboardView {
                     .background(Capsule().fill(Color.accentColor.opacity(0.10)))
                 }
                 .buttonStyle(.plain)
+                .fixedSize()
                 .help(L("问问 AI：这个进程起什么作用？关掉会有什么影响？", "Ask AI: What does this process do, and is it safe to quit?"))
 
                 Text(ByteFmt.compact(app.footprintBytes))
@@ -371,6 +377,7 @@ extension SystemDashboardView {
                     .monospacedDigit()
                     .foregroundStyle(isHeavy ? Color.orange : .primary)
                     .frame(minWidth: 68, alignment: .trailing)
+                    .fixedSize()
 
                 if app.canTerminate {
                     if needsForce {
@@ -381,6 +388,7 @@ extension SystemDashboardView {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .fixedSize()
                     } else {
                         Button(action: {
                             if app.isProtectedDevApp {
@@ -394,6 +402,7 @@ extension SystemDashboardView {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .fixedSize()
                     }
                 } else {
                     Text(L("系统服务", "System"))
@@ -527,7 +536,7 @@ extension SystemDashboardView {
                         Button(role: .destructive) {
                             monitor.quitSingleProcess(sub, force: forceSub)
                         } label: {
-                            Label(forceSub ? L("强杀子进程 (PID \(sub.pid))", "Force Kill Subprocess (PID \(sub.pid))") : L("结束子进程 (PID \(sub.pid))", "Terminate Subprocess (PID \(sub.pid))"), systemImage: "xmark.circle")
+                            Label(forceSub ? L("强杀子进程 (PID \(String(sub.pid)))", "Force Kill Subprocess (PID \(String(sub.pid)))") : L("结束子进程 (PID \(String(sub.pid)))", "Terminate Subprocess (PID \(String(sub.pid)))"), systemImage: "xmark.circle")
                         }
                     }
                 }

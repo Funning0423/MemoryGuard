@@ -59,12 +59,12 @@ struct MainStorageSuiteView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-                .frame(width: 228)
+                .frame(width: 210)
             Divider()
             contentArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 960, idealWidth: 1060, minHeight: 620, idealHeight: 680)
+        .frame(minWidth: 1000, idealWidth: 1120, minHeight: 640, idealHeight: 720)
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(item: $advisor.activeReport) { rep in
             ProcessDiagnosisSheetView(

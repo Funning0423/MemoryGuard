@@ -45,6 +45,48 @@ final class AIProcessAdvisor: ObservableObject {
         inspect(name: label, pid: sub.pid, bytes: sub.footprintBytes, hint: sub.detail)
     }
 
+    func inspectLaunchAgent(
+        title: String,
+        label: String,
+        pid: pid_t?,
+        bytes: Int64,
+        safetyLevel: String,
+        safetyTitle: String,
+        role: String,
+        impact: String,
+        recommendation: String,
+        commandSummary: String
+    ) {
+        activeTask?.cancel()
+        isQueryingAI = false
+        let activePid = pid ?? 0
+        let memStr = bytes > 0 ? ByteFmt.compact(bytes) : L("0 B（休眠中）", "0 B (Sleeping)")
+        let sanitizedCmd = Self.redactSecrets(in: commandSummary)
+        let forensics = activePid > 0
+            ? Self.collectSanitizedForensics(pid: activePid, hint: "LaunchAgent \(label) | \(sanitizedCmd)")
+            : "LaunchAgent: \(label) | Command: \(sanitizedCmd)"
+        let report = ProcessDiagnosisReport(
+            targetName: "\(title) (\(label))",
+            pid: activePid,
+            memoryText: memStr,
+            safetyLevel: safetyLevel,
+            safetyTitle: safetyTitle,
+            roleExplanation: role,
+            quitImpact: impact,
+            recommendation: recommendation,
+            sanitizedContext: forensics
+        )
+        activeReport = report
+        aiStreamingReply = nil
+        aiErrorNote = nil
+
+        let hostLow = (URL(string: apiBaseURL)?.host ?? "").lowercased()
+        let isLocalHost = (hostLow == "127.0.0.1" || hostLow == "localhost" || hostLow == "::1")
+        if !apiKey.trimmingCharacters(in: .whitespaces).isEmpty || isLocalHost {
+            queryLiveLLM(for: report)
+        }
+    }
+
     func inspect(name: String, pid: pid_t, bytes: Int64, hint: String) {
         activeTask?.cancel()
         isQueryingAI = false
@@ -314,43 +356,52 @@ struct ProcessDiagnosisSheetView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(report.targetName)
                         .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                    Text(L("PID \(report.pid) · 当前占用 \(report.memoryText)", "PID \(report.pid) · Footprint \(report.memoryText)"))
+                        .lineLimit(2)
+                    Text(report.pid > 0
+                         ? L("PID \(String(report.pid)) · 当前占用 \(report.memoryText)", "PID \(String(report.pid)) · Footprint \(report.memoryText)")
+                         : L("自启动守护项 · 当前状态 \(report.memoryText)", "Launch Item · Status \(report.memoryText)"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
+                Spacer(minLength: 8)
                 Text(report.safetyTitle)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(badgeColor)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 3.5)
                     .background(Capsule().fill(badgeColor.opacity(0.13)))
+                    .fixedSize()
             }
 
             Divider()
 
-            diagSection(icon: "info.circle.fill", color: .blue, title: L("进程作用", "Role"), text: report.roleExplanation)
-            diagSection(icon: "bolt.trianglebadge.exclamationmark.fill", color: .orange, title: L("关闭后的影响", "Quit Impact"), text: report.quitImpact)
-            diagSection(icon: "checkmark.shield.fill", color: .green, title: L("操作建议", "Recommendation"), text: report.recommendation)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 13) {
+                    diagSection(icon: "info.circle.fill", color: .blue, title: L("进程作用", "Role"), text: report.roleExplanation)
+                    diagSection(icon: "bolt.trianglebadge.exclamationmark.fill", color: .orange, title: L("关闭 / 停用影响", "Stop / Disable Impact"), text: report.quitImpact)
+                    diagSection(icon: "checkmark.shield.fill", color: .green, title: L("操作建议", "Recommendation"), text: report.recommendation)
 
-            if advisor.isQueryingAI || advisor.aiStreamingReply != nil || advisor.aiErrorNote != nil {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(Color.accentColor)
-                        Text(L("AI 实时深度解读", "Live AI Deep Analysis")).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.accentColor)
-                        if advisor.isQueryingAI { ProgressView().controlSize(.mini) }
-                    }
-                    if let reply = advisor.aiStreamingReply {
-                        Text(reply).font(.system(size: 12)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
-                    } else if let err = advisor.aiErrorNote {
-                        Text(err).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    if advisor.isQueryingAI || advisor.aiStreamingReply != nil || advisor.aiErrorNote != nil {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "sparkles").font(.system(size: 11)).foregroundStyle(Color.accentColor)
+                                Text(L("AI 实时深度解读", "Live AI Deep Analysis")).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Color.accentColor)
+                                if advisor.isQueryingAI { ProgressView().controlSize(.mini) }
+                            }
+                            if let reply = advisor.aiStreamingReply {
+                                Text(reply).font(.system(size: 12)).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+                            } else if let err = advisor.aiErrorNote {
+                                Text(err).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.accentColor.opacity(0.07)))
                     }
                 }
-                .padding(11)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.accentColor.opacity(0.07)))
             }
+            .frame(minHeight: 190, maxHeight: 370)
 
             HStack(spacing: 10) {
                 Button(action: { advisor.queryLiveLLM(for: report) }) {

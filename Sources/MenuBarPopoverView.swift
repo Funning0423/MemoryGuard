@@ -321,11 +321,13 @@ struct MenuBarPopoverView: View {
             ui.activeInspector = "storage"
             bucketCache.warmIfNeeded()
         }
+        NotificationCenter.default.post(name: .menuPopoverLayoutDidChange, object: nil)
     }
 
     private func handleMemoryPodTap() {
         guard !ui.memActionHovered else { return }
         ui.activeInspector = (ui.activeInspector == "memory") ? nil : "memory"
+        NotificationCenter.default.post(name: .menuPopoverLayoutDidChange, object: nil)
     }
 
     private var storagePod: some View {
@@ -454,15 +456,30 @@ struct MenuBarPopoverView: View {
 }
 
 extension MenuBarPopoverView {
+    var processListHeight: CGFloat {
+        var h: CGFloat = 228
+        if !ui.showNetworkTab {
+            if !sentinel.hasCompletedTelemetryOnboarding { h += 108 }
+            if let expId = ui.expandedAppId,
+               let app = monitor.topApps.prefix(6).first(where: { $0.id == expId }) {
+                let count = min(5, app.subProcesses.count)
+                h += CGFloat(count * 24 + 10)
+            }
+        }
+        return min(344, h)
+    }
+
     var defaultProcessAndNetworkSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 tabChip(title: L("高占用进程", "Top Processes"), active: !ui.showNetworkTab) {
                     ui.showNetworkTab = false
+                    NotificationCenter.default.post(name: .menuPopoverLayoutDidChange, object: nil)
                 }
                 tabChip(title: L("实时网速", "Live Network"), active: ui.showNetworkTab) {
                     ui.showNetworkTab = true
                     netEngine.beginDetailSampling()
+                    NotificationCenter.default.post(name: .menuPopoverLayoutDidChange, object: nil)
                 }
                 Spacer()
                 if ui.showNetworkTab {
@@ -480,7 +497,7 @@ extension MenuBarPopoverView {
             .frame(height: 22)
             .padding(.horizontal, 3)
 
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical, showsIndicators: true) {
                 if ui.showNetworkTab {
                     networkSpeedListView
                 } else {
@@ -493,9 +510,10 @@ extension MenuBarPopoverView {
                             appRow(app)
                         }
                     }
+                    .padding(.bottom, 3)
                 }
             }
-            .frame(height: 224)
+            .frame(height: processListHeight)
             .padding(6)
             .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color(nsColor: .controlBackgroundColor).opacity(0.62)))
             .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5))
@@ -784,6 +802,7 @@ extension MenuBarPopoverView {
             .onTapGesture {
                 if expandable {
                     ui.expandedAppId = (ui.expandedAppId == app.id) ? nil : app.id
+                    NotificationCenter.default.post(name: .menuPopoverLayoutDidChange, object: nil)
                 }
             }
             .onHover { hovering in
@@ -1109,6 +1128,8 @@ final class ControlCenterPanel: NSPanel {
 
 final class MenuBarPanelController: NSObject, NSWindowDelegate {
     private var panel: ControlCenterPanel?
+    private weak var hostingView: NSView?
+    private var layoutObserver: NSObjectProtocol?
     private var globalClickMonitor: Any?
     private var localKeyMonitor: Any?
     private var lastAnchorButtonRect: NSRect = .zero
@@ -1185,9 +1206,20 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         p.hidesOnDeactivate = false
         p.delegate = self
         p.contentView = host
+        self.hostingView = host
         p.alphaValue = 0.0
         p.makeKeyAndOrderFront(nil)
         self.panel = p
+
+        layoutObserver = NotificationCenter.default.addObserver(
+            forName: .menuPopoverLayoutDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+                self?.syncPanelHeightKeepingTopAnchored()
+            }
+        }
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.14
@@ -1214,11 +1246,29 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
         }
     }
 
+    private func syncPanelHeightKeepingTopAnchored() {
+        guard let p = panel, let host = hostingView else { return }
+        host.layoutSubtreeIfNeeded()
+        let fitting = host.fittingSize
+        let screen = p.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let vis = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let targetH = min(max(410, fitting.height), max(410, vis.height - 16))
+        var frame = p.frame
+        let topY = frame.maxY
+        frame.size.height = targetH
+        frame.origin.y = max(vis.minY + 8, topY - targetH)
+        if abs(p.frame.height - frame.height) > 1.0 {
+            p.setFrame(frame, display: true, animate: false)
+        }
+    }
+
     func close() {
+        if let obs = layoutObserver { NotificationCenter.default.removeObserver(obs); layoutObserver = nil }
         if let gm = globalClickMonitor { NSEvent.removeMonitor(gm); globalClickMonitor = nil }
         if let lm = localKeyMonitor { NSEvent.removeMonitor(lm); localKeyMonitor = nil }
         panel?.orderOut(nil)
         panel = nil
+        hostingView = nil
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -1232,4 +1282,5 @@ final class MenuBarPanelController: NSObject, NSWindowDelegate {
 extension Notification.Name {
     static let toggleMenuBarExtraChanged = Notification.Name("toggleMenuBarExtraChanged")
     static let toggleDockIconChanged = Notification.Name("toggleDockIconChanged")
+    static let menuPopoverLayoutDidChange = Notification.Name("mg_menuPopoverLayoutDidChange")
 }

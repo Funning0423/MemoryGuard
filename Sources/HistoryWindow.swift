@@ -204,9 +204,10 @@ struct StorageHistoryView: View {
                                 Text(!vm.guardCfg.enabled
                                      ? L("自动守护已暂停", "Auto-Guard Paused")
                                      : (vm.guardCfg.isCircuitOpen
-                                        ? L("无可清缓存 · 休眠 \(vm.guardCfg.circuitRemainingMin)m", "No cleanable cache ·Snoozed \(vm.guardCfg.circuitRemainingMin)m")
+                                        ? L("无可清缓存 · 休眠 \(vm.guardCfg.circuitRemainingMin)m", "No cleanable cache · Snoozed \(vm.guardCfg.circuitRemainingMin)m")
                                         : String(format: L("自动守护 < %.1f GB", "Auto-Guard < %.1f GB"), vm.guardCfg.thresholdGB)))
                                     .font(.system(size: 11, weight: .medium))
+                                    .lineLimit(1)
                             }
                         }
                         .menuStyle(.borderlessButton)
@@ -214,11 +215,13 @@ struct StorageHistoryView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2.5)
                         .background(Capsule().fill(Color.primary.opacity(0.05)))
-                        Spacer()
+                        Spacer(minLength: 8)
                         Text(L("可用 \(ByteFmt.string(vm.disk.availableBytes)) / 共 \(ByteFmt.string(vm.disk.totalBytes))",
                                "\(ByteFmt.string(vm.disk.availableBytes)) free of \(ByteFmt.string(vm.disk.totalBytes))"))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
                     }
 
                     GeometryReader { geo in

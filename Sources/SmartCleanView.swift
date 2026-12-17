@@ -638,29 +638,53 @@ struct SmartCleanView: View {
     }
 
     private var topActionBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(L("智能深度清理", "Smart Deep Clean"))
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                    if !vm.items.isEmpty && !vm.isInFlightSession && vm.stage != .completed {
-                        Text(L("共发现 \(ByteFmt.string(vm.discoveredTotalBytes))", "Found \(ByteFmt.string(vm.discoveredTotalBytes))"))
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundStyle(Color.accentColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.accentColor.opacity(0.12)))
-                            .fixedSize()
-                    }
-                }
-                Text(headerSubtitle)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                topActionTitleGroup
+                Spacer(minLength: 8)
+                topActionControlsGroup
             }
-            Spacer(minLength: 8)
+            VStack(alignment: .leading, spacing: 9) {
+                topActionTitleGroup
+                HStack {
+                    Spacer(minLength: 0)
+                    topActionControlsGroup
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 13)
+        .background(.bar)
+    }
 
+    private var topActionTitleGroup: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(L("智能深度清理", "Smart Deep Clean"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if !vm.items.isEmpty && !vm.isInFlightSession && vm.stage != .completed {
+                    Text(L("共发现 \(ByteFmt.string(vm.discoveredTotalBytes))", "Found \(ByteFmt.string(vm.discoveredTotalBytes))"))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                        .fixedSize()
+                }
+            }
+            Text(headerSubtitle)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private var topActionControlsGroup: some View {
+        HStack(spacing: 8) {
             if vm.isInFlightSession {
                 let isPaused = (vm.stage == .paused)
                 HStack(spacing: 6) {
@@ -725,9 +749,6 @@ struct SmartCleanView: View {
                 .disabled(vm.selectedIds.isEmpty || vm.isScanning)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 13)
-        .background(.bar)
     }
 
     private var headerSubtitle: String {
@@ -919,7 +940,8 @@ extension SmartCleanView {
                                     Text(it.note)
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                                        .lineLimit(2)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                                 if let tp = it.targetPath {
                                     Text(tp)

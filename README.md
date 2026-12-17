@@ -91,7 +91,8 @@ MemoryGuard/
 │   ├── SmartCleanView.swift          # 标准 / 深度垃圾扫描与分级安全清理
 │   ├── UninstallerView.swift         # 应用本体与关联残留彻底卸载
 │   ├── SpaceLensView.swift           # 目录物理占用交互式空间透镜
-│   ├── PerformanceView.swift         # LaunchAgents 后台启动项启停管理
+│   ├── PerformanceView.swift         # 全域自启动代理/守护进程筛选、一键维护与启停管理
+│   ├── LaunchAgentIntelligence.swift # 自启动归属识别、真实脚本穿透解析与四级处理建议引擎
 │   ├── HistoryWindow.swift           # 自动守护与手动清理审计记录时间线
 │   ├── BannerWindow.swift            # 右上角原生控制中心毛玻璃通知横幅
 │   ├── SystemMonitor.swift           # Mach VM / IOKit / libproc 硬件与进程聚合核心

@@ -97,7 +97,8 @@ extension StorageHistoryView {
                                 Text(item.detailText)
                                     .font(.system(size: 11))
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                         Spacer(minLength: 8)
@@ -440,7 +441,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func handleLanguageChanged() {
         installMainMenu()
         mainWindow?.title = L("内存守护", "Memory Guard")
-        mainWindow?.subtitle = L("Mac 内存监控、实时网速与智能空间守护", "Mac Memory Sentinel, Live Network Speed & Smart Storage Guard")
         SystemMonitorEngine.shared.lastMemoryActionNote = nil
         MemorySentinelEngine.shared.sentinelActionNote = nil
         sharedHistoryVM.reload()
@@ -682,27 +682,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         syncDockActivationPolicy()
         if let win = mainWindow {
             win.title = L("内存守护", "Memory Guard")
-            win.subtitle = L("Mac 内存监控、实时网速与智能空间守护", "Mac Memory Sentinel, Live Network Speed & Smart Storage Guard")
             win.orderFrontRegardless()
             win.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
         let vis = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let initW = max(960, min(1060, vis.width - 24))
-        let initH = max(620, min(680, vis.height - 24))
+        let minW = min(1000, vis.width - 24)
+        let minH = min(640, vis.height - 24)
+        let initW = max(minW, min(1120, vis.width - 24))
+        let initH = max(minH, min(720, vis.height - 24))
         let win = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: initW, height: initH),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        win.minSize = NSSize(width: 960, height: 620)
+        win.minSize = NSSize(width: minW, height: minH)
         win.title = L("内存守护", "Memory Guard")
-        win.subtitle = L("Mac 内存监控、实时网速与智能空间守护", "Mac Memory Sentinel, Live Network Speed & Smart Storage Guard")
         win.toolbarStyle = .unified
         win.setFrameAutosaveName("MemoryGuardMainWindow")
-        if !win.setFrameUsingName("MemoryGuardMainWindow") {
+        if win.setFrameUsingName("MemoryGuardMainWindow") {
+            var f = win.frame
+            if f.width < initW {
+                f.origin.x -= (initW - f.width) / 2.0
+                f.size.width = initW
+            }
+            if f.height < minH {
+                f.size.height = initH
+            }
+            f.origin.x = min(max(vis.minX + 8, f.origin.x), max(vis.minX + 8, vis.maxX - f.width - 8))
+            f.origin.y = min(max(vis.minY + 8, f.origin.y), max(vis.minY + 8, vis.maxY - f.height - 8))
+            win.setFrame(f, display: false)
+        } else {
             win.center()
         }
         win.isReleasedWhenClosed = false

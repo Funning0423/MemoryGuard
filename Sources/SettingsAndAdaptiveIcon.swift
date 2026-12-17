@@ -401,7 +401,7 @@ struct SettingsView: View {
                 generalSection
                 aiSection
             }
-            .frame(maxWidth: 680, alignment: .leading)
+            .frame(maxWidth: 780, alignment: .leading)
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -633,18 +633,8 @@ extension SettingsView {
                 .controlSize(.small)
             }
             Divider()
-            settingRow(L("自动检查更新", "Automatic Updates")) {
-                HStack(spacing: 10) {
-                    if !updater.statusMessage.isEmpty {
-                        Text(updater.statusMessage)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } else {
-                        Text("v\(updater.currentVersion)")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.tertiary)
-                    }
+            settingRow(L("自动检查更新", "Automatic Updates"), note: !updater.statusMessage.isEmpty ? updater.statusMessage : "v\(updater.currentVersion)") {
+                HStack(spacing: 8) {
                     if let relURL = updater.latestReleaseURL {
                         Button(L("下载", "Download")) { NSWorkspace.shared.open(relURL) }
                             .buttonStyle(.borderedProminent)
@@ -778,18 +768,22 @@ extension SettingsView {
     }
 
     func settingRow<Content: View>(_ label: String, note: String? = nil, @ViewBuilder trailing: () -> Content) -> some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2.5) {
                 Text(label)
                     .font(.system(size: 13))
                     .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if let note = note {
                     Text(note)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer(minLength: 12)
+            .frame(minWidth: 165, alignment: .leading)
+            .layoutPriority(1)
+            Spacer(minLength: 10)
             trailing()
         }
         .padding(.horizontal, 14)

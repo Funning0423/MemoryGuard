@@ -843,7 +843,7 @@ struct AppUninstallerView: View {
                     }
                 }
             }
-            .frame(width: 296)
+            .frame(width: 274)
             .background(Color.primary.opacity(0.02))
 
             Divider()
@@ -879,12 +879,12 @@ struct AppUninstallerView: View {
 
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 14) {
-                                appHeaderIdentity(app)
+                                appHeaderIdentity(app, preventNameCompression: true)
                                 Spacer(minLength: 8)
                                 appHeaderActionButtons(app)
                             }
                             VStack(alignment: .leading, spacing: 10) {
-                                appHeaderIdentity(app)
+                                appHeaderIdentity(app, preventNameCompression: false)
                                 HStack {
                                     Spacer()
                                     appHeaderActionButtons(app)
@@ -1058,7 +1058,7 @@ struct AppUninstallerView: View {
         }
     }
 
-    private func appHeaderIdentity(_ app: InstalledAppBundle) -> some View {
+    private func appHeaderIdentity(_ app: InstalledAppBundle, preventNameCompression: Bool) -> some View {
         HStack(spacing: 14) {
             Image(nsImage: app.icon).resizable().frame(width: 52, height: 52)
             VStack(alignment: .leading, spacing: 4) {
@@ -1066,7 +1066,8 @@ struct AppUninstallerView: View {
                     Text(app.name)
                         .font(.system(size: 18, weight: .semibold))
                         .lineLimit(1)
-                        .layoutPriority(1)
+                        .fixedSize(horizontal: preventNameCompression, vertical: false)
+                        .layoutPriority(2)
                     let shortVer = app.version.count > 16 ? String(app.version.prefix(14)) + "…" : app.version
                     Text("v\(shortVer)")
                         .font(.system(size: 11))
@@ -1078,7 +1079,10 @@ struct AppUninstallerView: View {
                         .fixedSize()
                 }
                 Text(app.bundleId.isEmpty ? app.appURL.path : "\(app.bundleId) · \(app.appURL.path)")
-                    .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
         }
     }

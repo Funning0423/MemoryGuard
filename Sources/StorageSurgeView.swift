@@ -541,31 +541,53 @@ struct StorageSurgeView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(L("空间与内存暴增追踪", "Storage & Memory Surge Tracker"))
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                    if !vm.isScanning && vm.totalWindowGrowthBytes > 0 {
-                        Text(L("\(vm.selectedWindow.title)暴增 \(ByteFmt.string(vm.totalWindowGrowthBytes))",
-                               "+\(ByteFmt.string(vm.totalWindowGrowthBytes)) (\(vm.selectedWindow.title))"))
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundStyle(Color.orange)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.orange.opacity(0.13)))
-                            .fixedSize()
-                    }
-                }
-                Text(baselineSubtitleText)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                surgeHeaderTitleBlock
+                Spacer(minLength: 8)
+                surgeHeaderControlsBlock
             }
+            VStack(alignment: .leading, spacing: 9) {
+                surgeHeaderTitleBlock
+                HStack {
+                    Spacer(minLength: 0)
+                    surgeHeaderControlsBlock
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 13)
+        .background(.bar)
+    }
 
-            Spacer(minLength: 8)
+    private var surgeHeaderTitleBlock: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(L("空间与内存暴增追踪", "Storage & Memory Surge Tracker"))
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                if !vm.isScanning && vm.totalWindowGrowthBytes > 0 {
+                    Text(L("\(vm.selectedWindow.title)暴增 \(ByteFmt.string(vm.totalWindowGrowthBytes))",
+                           "+\(ByteFmt.string(vm.totalWindowGrowthBytes)) (\(vm.selectedWindow.title))"))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(Color.orange)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.orange.opacity(0.13)))
+                        .fixedSize()
+                }
+            }
+            Text(baselineSubtitleText)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
+    private var surgeHeaderControlsBlock: some View {
+        HStack(spacing: 8) {
             HStack(spacing: 2) {
                 ForEach(SurgeTimeWindow.allCases) { win in
                     let active = (vm.selectedWindow == win)
@@ -603,9 +625,6 @@ struct StorageSurgeView: View {
                 .fixedSize()
                 .disabled(vm.isScanning)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 13)
-        .background(.bar)
     }
 
     private var baselineSubtitleText: String {

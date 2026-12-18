@@ -107,6 +107,16 @@ MemoryGuard/
 
 ---
 
+---
+
+## ⭐ 支持项目 & 更多作品 · Support & More
+
+- 如果这个工具帮你省下了时间，欢迎点击右上角 **⭐ Star** 支持持续维护与更新！
+- 更多 Mac 原生效率应用、演示视频与 AI 短片，请访问我的个人作品集：[**FunnyAI (funnyai.ggff.net)**](https://funnyai.ggff.net/#works)
+- 制作过程与 AI 科普短片：抖音搜索 **FunnyAI**
+
+---
+
 ## ⚖️ 许可、不可商用与免责声明 · License, Non-Commercial Use & Disclaimer
 
 - **非商用许可 · Non-Commercial License**：本仓库中由作者（`Funning0423`）编写的代码、脚本与文档采用 [Non-Commercial License](./LICENSE)，**仅限个人学习、研究与非商业使用**。未经作者书面授权，禁止用于任何商业用途、收费分发或闭源商业产品集成。

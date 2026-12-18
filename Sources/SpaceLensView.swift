@@ -349,7 +349,7 @@ struct SpaceLensView: View {
                         ForEach(list) { entry in
                             entryRow(entry, maxBytes: maxBytes)
                         }
-                    }.padding(18)
+                    }.padding(20)
                 }
             }
         }
@@ -420,6 +420,7 @@ struct SpaceLensView: View {
                     }
                 }.frame(height: 5)
             }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             Button(action: { NSWorkspace.shared.selectFile(entry.url.path, inFileViewerRootedAtPath: "") }) {
                 Image(systemName: "folder").font(.system(size: 12.5))
             }
@@ -438,7 +439,7 @@ struct SpaceLensView: View {
                 .accessibilityLabel(L("移至废纸篓", "Move to Trash"))
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8.5)
+        .padding(.horizontal, 14).padding(.vertical, 9.5)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.025)))
         .contentShape(RoundedRectangle(cornerRadius: 10))
         .onTapGesture {

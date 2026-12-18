@@ -58,14 +58,14 @@ struct SystemDashboardView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 bentoHealthRow
                 SentinelPrescriptionDeckView()
-                HStack(alignment: .top, spacing: 16) {
+                HStack(alignment: .top, spacing: 14) {
                     memoryBreakdownCard
-                        .frame(width: 284)
+                        .frame(width: 276)
                     appMemoryLeaderboardCard
-                        .frame(maxWidth: .infinity)
+                        .frame(minWidth: 0, maxWidth: .infinity)
                 }
             }
             .padding(20)
@@ -87,7 +87,7 @@ struct SystemDashboardView: View {
     }
 
     private var bentoHealthRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             bentoCard(
                 icon: "memorychip", iconColor: monitor.memory.pressurePercent >= 65 ? .orange : .cyan,
                 title: L("内存", "Memory"),
@@ -173,8 +173,8 @@ struct SystemDashboardView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.82)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
+        .padding(13)
+        .frame(maxWidth: .infinity, minHeight: 86, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(Color.primary.opacity(0.035)))
         .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
     }
@@ -296,43 +296,12 @@ extension SystemDashboardView {
                     .interpolation(.high)
                     .frame(width: 28, height: 28)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3.5) {
                     HStack(spacing: 6) {
                         Text(app.name)
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 13, weight: .semibold))
                             .lineLimit(1)
-                            .layoutPriority(1)
-                        if let badge = app.anomalyBadge {
-                            Text(badge.badgeText)
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(badge.badgeColor)
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(badge.badgeColor.opacity(0.14)))
-                                .fixedSize()
-                        }
-                        if app.cpuPercent >= 18.0 {
-                            let hot = app.cpuPercent >= 65.0
-                            Text("CPU \(Int(round(app.cpuPercent)))%")
-                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(hot ? Color.red : .orange)
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill((hot ? Color.red : Color.orange).opacity(0.13)))
-                                .fixedSize()
-                        }
-                        let ramDelta = monitor.ramDeltaBytes(for: app)
-                        if ramDelta >= 104_857_600 {
-                            Text("↑+\(ByteFmt.compact(ramDelta))")
-                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                                .monospacedDigit()
-                                .foregroundStyle(.orange)
-                                .padding(.horizontal, 5.5)
-                                .padding(.vertical, 1.5)
-                                .background(Capsule().fill(Color.orange.opacity(0.12)))
-                                .fixedSize()
-                        }
+                            .layoutPriority(2)
                         if expandable {
                             HStack(spacing: 3) {
                                 Text(L("\(app.processCount) 进程", "\(app.processCount) procs"))
@@ -347,73 +316,111 @@ extension SystemDashboardView {
                             .fixedSize()
                         }
                     }
+
+                    let ramDelta = monitor.ramDeltaBytes(for: app)
+                    if app.anomalyBadge != nil || app.cpuPercent >= 18.0 || ramDelta >= 104_857_600 {
+                        HStack(spacing: 5) {
+                            if let badge = app.anomalyBadge {
+                                Text(badge.badgeText)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .foregroundStyle(badge.badgeColor)
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Capsule().fill(badge.badgeColor.opacity(0.14)))
+                                    .fixedSize()
+                            }
+                            if app.cpuPercent >= 18.0 {
+                                let hot = app.cpuPercent >= 65.0
+                                Text("CPU \(Int(round(app.cpuPercent)))%")
+                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(hot ? Color.red : .orange)
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Capsule().fill((hot ? Color.red : Color.orange).opacity(0.13)))
+                                    .fixedSize()
+                            }
+                            if ramDelta >= 104_857_600 {
+                                Text("↑+\(ByteFmt.compact(ramDelta))")
+                                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.orange)
+                                    .padding(.horizontal, 5.5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Capsule().fill(Color.orange.opacity(0.12)))
+                                    .fixedSize()
+                            }
+                        }
+                    }
+
                     Text(app.roleSubtitle)
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-                Spacer(minLength: 8)
-
-                Button(action: { AIProcessAdvisor.shared.inspectApp(app) }) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(L("问 AI", "Ask AI"))
-                            .font(.system(size: 10.5, weight: .medium))
+                HStack(spacing: 8) {
+                    Button(action: { AIProcessAdvisor.shared.inspectApp(app) }) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkles")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text(L("问 AI", "Ask AI"))
+                                .font(.system(size: 10.5, weight: .medium))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 6.5)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.10)))
                     }
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.10)))
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help(L("问问 AI：这个进程起什么作用？关掉会有什么影响？", "Ask AI: What does this process do, and is it safe to quit?"))
-
-                Text(ByteFmt.compact(app.footprintBytes))
-                    .font(.system(size: 12.5, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(isHeavy ? Color.orange : .primary)
-                    .frame(minWidth: 68, alignment: .trailing)
+                    .buttonStyle(.plain)
                     .fixedSize()
+                    .help(L("问问 AI：这个进程起什么作用？关掉会有什么影响？", "Ask AI: What does this process do, and is it safe to quit?"))
 
-                if app.canTerminate {
-                    if needsForce {
-                        Button(role: .destructive, action: { monitor.quitApp(app, force: true) }) {
-                            Text(L("强制退出", "Force Quit"))
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Color.red)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                    Text(ByteFmt.compact(app.footprintBytes))
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(isHeavy ? Color.orange : .primary)
+                        .frame(minWidth: 58, alignment: .trailing)
                         .fixedSize()
-                    } else {
-                        Button(action: {
-                            if app.isProtectedDevApp {
-                                monitor.appToConfirmDevQuit = app
-                            } else {
-                                monitor.quitApp(app, force: false)
+
+                    if app.canTerminate {
+                        if needsForce {
+                            Button(role: .destructive, action: { monitor.quitApp(app, force: true) }) {
+                                Text(L("强制退出", "Force Quit"))
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Color.red)
                             }
-                        }) {
-                            Text(L("关闭", "Quit"))
-                                .font(.system(size: 11.5, weight: .medium))
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .fixedSize()
+                        } else {
+                            Button(action: {
+                                if app.isProtectedDevApp {
+                                    monitor.appToConfirmDevQuit = app
+                                } else {
+                                    monitor.quitApp(app, force: false)
+                                }
+                            }) {
+                                Text(L("关闭", "Quit"))
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .fixedSize()
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .fixedSize()
+                    } else {
+                        Text(L("系统服务", "System"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.tertiary)
+                            .frame(minWidth: 52, alignment: .trailing)
+                            .fixedSize()
                     }
-                } else {
-                    Text(L("系统服务", "System"))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
-                        .frame(minWidth: 52, alignment: .trailing)
-                        .fixedSize()
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
             .contentShape(Rectangle())
             .onTapGesture {
                 if expandable {
@@ -488,8 +495,7 @@ extension SystemDashboardView {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-
-                    Spacer(minLength: 8)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                     Button(action: { AIProcessAdvisor.shared.inspectSubProcess(sub, parentName: app.name) }) {
                         HStack(spacing: 2.5) {
@@ -523,7 +529,7 @@ extension SystemDashboardView {
                 }
                 .padding(.leading, 42)
                 .padding(.trailing, 14)
-                .padding(.vertical, 6)
+                .padding(.vertical, 7)
                 .contentShape(Rectangle())
                 .contextMenu {
                     Button {

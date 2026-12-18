@@ -924,13 +924,14 @@ struct AppUninstallerView: View {
                                 Image(systemName: "app.badge.checkmark").foregroundStyle(Color.accentColor)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(L("应用主程序包 (.app)", "Application Bundle (.app)")).font(.system(size: 12.5, weight: .medium))
-                                    Text(app.appURL.path).font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                                    Text(app.appURL.path).font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
                                 }
-                                Spacer()
+                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                                 Text(ByteFmt.string(app.appSizeBytes))
                                     .font(.system(size: 12, weight: .medium, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
+                                    .fixedSize()
                                 Button(action: { NSWorkspace.shared.selectFile(app.appURL.path, inFileViewerRootedAtPath: "") }) {
                                     Image(systemName: "folder").font(.system(size: 11))
                                 }
@@ -938,7 +939,7 @@ struct AppUninstallerView: View {
                                 .foregroundStyle(.secondary)
                                 .accessibilityLabel(L("在访达中定位", "Reveal in Finder"))
                             }
-                            .padding(.horizontal, 12).padding(.vertical, 9)
+                            .padding(.horizontal, 14).padding(.vertical, 9.5)
 
                             ForEach(app.associatedPaths) { rem in
                                 let isDir = vm.isDirectoryURL(rem.url)
@@ -990,7 +991,7 @@ struct AppUninstallerView: View {
                                         }
                                         Text(rem.url.path).font(.system(size: 10.5)).foregroundStyle(.tertiary).lineLimit(1).truncationMode(.middle)
                                     }
-                                    Spacer()
+                                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                                     VStack(alignment: .trailing, spacing: 1) {
                                         Text(ByteFmt.string(rem.sizeBytes))
                                             .font(.system(size: 12, weight: rem.sizeBytes >= 209_715_200 ? .semibold : .regular, design: .rounded))
@@ -1002,6 +1003,7 @@ struct AppUninstallerView: View {
                                                 .foregroundStyle(.tertiary)
                                         }
                                     }
+                                    .fixedSize()
                                     Button(action: { NSWorkspace.shared.selectFile(rem.url.path, inFileViewerRootedAtPath: "") }) {
                                         Image(systemName: "folder").font(.system(size: 11))
                                     }
@@ -1009,7 +1011,7 @@ struct AppUninstallerView: View {
                                     .foregroundStyle(.secondary)
                                     .accessibilityLabel(L("在访达中定位", "Reveal in Finder"))
                                 }
-                                .padding(.horizontal, 12).padding(.vertical, 8)
+                                .padding(.horizontal, 14).padding(.vertical, 9)
                                 .contentShape(Rectangle())
                                 .onTapGesture {
                                     if isDir { vm.toggleExpandDirectory(rem.url) }
@@ -1023,7 +1025,7 @@ struct AppUninstallerView: View {
                         .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.primary.opacity(0.025)))
                         .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
                     }
-                    .padding(22)
+                    .padding(20)
                 }
             } else {
                 Text(L("选择左侧应用以检视其完整本体与关联占用", "Select an app on the left to inspect its bundle and associated data"))

@@ -719,7 +719,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         win.isReleasedWhenClosed = false
         win.delegate = self
-        win.contentView = NSHostingView(rootView: MainStorageSuiteView(historyVM: sharedHistoryVM))
+        let host = NSHostingView(rootView: MainStorageSuiteView(historyVM: sharedHistoryVM))
+        host.sizingOptions = []
+        win.contentView = host
         win.orderFrontRegardless()
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

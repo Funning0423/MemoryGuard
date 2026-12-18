@@ -295,13 +295,13 @@ struct DrillSubTreeView: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-
-            Spacer(minLength: 6)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             Text(ByteFmt.string(node.sizeBytes))
                 .font(.system(size: 11.5, weight: node.sizeBytes >= 104_857_600 ? .semibold : .regular, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(node.sizeBytes >= 524_288_000 ? Color.orange : .secondary)
+                .fixedSize()
 
             Button(action: { NSWorkspace.shared.selectFile(node.url.path, inFileViewerRootedAtPath: "") }) {
                 Image(systemName: "folder").font(.system(size: 10.5))
@@ -312,7 +312,7 @@ struct DrillSubTreeView: View {
             .accessibilityLabel(L("在访达中定位", "Reveal in Finder"))
         }
         .padding(.leading, CGFloat(16 + depth * 18))
-        .padding(.trailing, 12)
+        .padding(.trailing, 14)
         .padding(.vertical, 6.5)
         .contentShape(Rectangle())
         .onTapGesture {

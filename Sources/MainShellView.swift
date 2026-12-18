@@ -62,9 +62,10 @@ struct MainStorageSuiteView: View {
                 .frame(width: 210)
             Divider()
             contentArea
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
         }
-        .frame(minWidth: 1000, idealWidth: 1120, minHeight: 640, idealHeight: 720)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
         .sheet(item: $advisor.activeReport) { rep in
             ProcessDiagnosisSheetView(
@@ -106,9 +107,9 @@ struct MainStorageSuiteView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 14)
-            .padding(.bottom, 8)
+            .padding(.horizontal, 12)
+            .padding(.top, 16)
+            .padding(.bottom, 10)
 
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(MainNavTab.allCases) { tab in
@@ -141,8 +142,8 @@ struct MainStorageSuiteView: View {
                                     )
                             }
                         }
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 8)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7.5)
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(isSel ? Color.accentColor : Color.clear)
@@ -153,8 +154,8 @@ struct MainStorageSuiteView: View {
                     .accessibilityAddTraits(isSel ? [.isButton, .isSelected] : [.isButton])
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 14)
+            .padding(.horizontal, 12)
+            .padding(.top, 10)
 
             Spacer()
 
@@ -193,7 +194,7 @@ struct MainStorageSuiteView: View {
                     .controlSize(.small)
                 }
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .padding(.vertical, 12)
         }
         .background(VisualEffectBackdrop(material: .sidebar, blendingMode: .behindWindow))

@@ -502,13 +502,13 @@ struct PerformanceView: View {
                         .offset(x: 2, y: 2)
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(g.friendlyTitle)
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                            .layoutPriority(1)
+                            .layoutPriority(2)
 
                         Text(g.tier.badgeText)
                             .font(.system(size: 9.5, weight: .semibold))
@@ -516,12 +516,14 @@ struct PerformanceView: View {
                             .padding(.horizontal, 6).padding(.vertical, 1.5)
                             .background(Capsule().fill(g.tier.badgeColor.opacity(0.13)))
                             .fixedSize()
+                    }
 
+                    HStack(spacing: 6) {
                         if ag.isSelfGuard {
                             Text(L("0 MB 微哨兵", "0 MB Micro-Gate"))
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(Color.accentColor)
-                                .padding(.horizontal, 6).padding(.vertical, 1.5)
+                                .padding(.horizontal, 6).padding(.vertical, 1)
                                 .background(Capsule().fill(Color.accentColor.opacity(0.12)))
                                 .fixedSize()
                         } else if let pid = ag.runningPid, pid > 0 {
@@ -539,6 +541,12 @@ struct PerformanceView: View {
                             .padding(.horizontal, 5.5).padding(.vertical, 1)
                             .background(Capsule().fill(Color.primary.opacity(0.045)))
                             .fixedSize()
+
+                        Text(ag.label)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                     }
 
                     Text(g.adviceSummary)
@@ -546,77 +554,78 @@ struct PerformanceView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Text("\(ag.label) · \(ag.facts.compactTargetDisplay)")
+                    Text(ag.facts.compactTargetDisplay)
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
-                Spacer(minLength: 8)
-
-                VStack(alignment: .trailing, spacing: 2) {
-                    if ag.footprintBytes > 0 {
-                        Text(ByteFmt.compact(ag.footprintBytes))
-                            .font(.system(size: 12, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(ag.footprintBytes >= 209_715_200 ? Color.orange : .primary)
-                    } else if ag.isLoaded {
-                        Text(L("按需休眠 (0 B)", "Sleeping (0 B)"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                    } else {
-                        Text(L("已停用", "Disabled"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
+                HStack(spacing: 8) {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        if ag.footprintBytes > 0 {
+                            Text(ByteFmt.compact(ag.footprintBytes))
+                                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(ag.footprintBytes >= 209_715_200 ? Color.orange : .primary)
+                        } else if ag.isLoaded {
+                            Text(L("按需休眠 (0 B)", "Sleeping (0 B)"))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                        } else {
+                            Text(L("已停用", "Disabled"))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                        }
                     }
-                }
-                .fixedSize()
+                    .fixedSize()
 
-                Button(action: { vm.askAI(for: ag) }) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "sparkles").font(.system(size: 9.5, weight: .semibold))
-                        Text(L("问 AI", "Ask AI")).font(.system(size: 10.5, weight: .medium))
-                    }
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.10)))
-                }
-                .buttonStyle(.plain)
-                .fixedSize()
-                .help(L("问问 AI：这个自启动项起什么作用？停用会有什么影响？", "Ask AI: Role & impact of disabling this launch item"))
-
-                Button(action: { NSWorkspace.shared.selectFile(ag.plistURL.path, inFileViewerRootedAtPath: "") }) {
-                    Image(systemName: "folder").font(.system(size: 11.5))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help(L("在访达中定位 plist", "Reveal plist in Finder"))
-                .accessibilityLabel(L("在访达中定位 plist", "Reveal plist in Finder"))
-
-                if !ag.isSystemScope && !ag.isSelfGuard && (g.tier == .orphanOrBroken || g.tier == .idleScript || !ag.isLoaded) {
-                    Button(action: { vm.pendingTrashAgent = ag }) {
-                        Image(systemName: "trash").font(.system(size: 11.5))
+                    Button(action: { vm.askAI(for: ag) }) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "sparkles").font(.system(size: 9.5, weight: .semibold))
+                            Text(L("问 AI", "Ask AI")).font(.system(size: 10.5, weight: .medium))
+                        }
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.10)))
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.red.opacity(0.8))
-                    .help(L("停用并将 plist 移至废纸篓", "Unload & move plist to Trash"))
-                    .accessibilityLabel(L("移至废纸篓", "Move to Trash"))
-                }
+                    .fixedSize()
+                    .help(L("问问 AI：这个自启动项起什么作用？停用会有什么影响？", "Ask AI: Role & impact of disabling this launch item"))
 
-                if !ag.isSystemScope {
-                    Button(ag.isLoaded ? L("停用", "Disable") : L("启用", "Enable")) { vm.toggleAgent(ag) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .fixedSize()
-                } else {
-                    Button(L("定位管理", "Reveal")) { vm.toggleAgent(ag) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .fixedSize()
+                    Button(action: { NSWorkspace.shared.selectFile(ag.plistURL.path, inFileViewerRootedAtPath: "") }) {
+                        Image(systemName: "folder").font(.system(size: 11.5))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .help(L("在访达中定位 plist", "Reveal plist in Finder"))
+                    .accessibilityLabel(L("在访达中定位 plist", "Reveal plist in Finder"))
+
+                    if !ag.isSystemScope && !ag.isSelfGuard && (g.tier == .orphanOrBroken || g.tier == .idleScript || !ag.isLoaded) {
+                        Button(action: { vm.pendingTrashAgent = ag }) {
+                            Image(systemName: "trash").font(.system(size: 11.5))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.red.opacity(0.8))
+                        .help(L("停用并将 plist 移至废纸篓", "Unload & move plist to Trash"))
+                        .accessibilityLabel(L("移至废纸篓", "Move to Trash"))
+                    }
+
+                    if !ag.isSystemScope {
+                        Button(ag.isLoaded ? L("停用", "Disable") : L("启用", "Enable")) { vm.toggleAgent(ag) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .fixedSize()
+                    } else {
+                        Button(L("定位管理", "Reveal")) { vm.toggleAgent(ag) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .fixedSize()
+                    }
                 }
             }
-            .padding(.horizontal, 14).padding(.vertical, 10)
+            .padding(.horizontal, 14).padding(.vertical, 11)
             .contentShape(Rectangle())
             .onTapGesture {
                 withAnimation(.easeInOut(duration: 0.16)) { vm.toggleExpanded(ag.id) }

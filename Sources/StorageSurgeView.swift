@@ -806,6 +806,7 @@ struct StorageSurgeView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                 Spacer(minLength: 8)
 
@@ -818,6 +819,7 @@ struct StorageSurgeView: View {
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                 }
+                .fixedSize()
 
                 if vm.canSafelyTrashPath(bucket.path) && bucket.safety.autoSlimEligible {
                     Button(L("清理", "Trash")) {
@@ -897,6 +899,7 @@ struct StorageSurgeView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             Spacer(minLength: 8)
 
@@ -904,12 +907,14 @@ struct StorageSurgeView: View {
                 .font(.system(size: 12, weight: rf.sizeBytes >= 209_715_200 ? .semibold : .medium, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(rf.sizeBytes >= 524_288_000 ? Color.orange : .secondary)
+                .fixedSize()
 
             if vm.canSafelyTrashPath(rf.path) && rf.safety != .coreProtected {
                 Button(L("移至废纸篓", "Move to Trash")) {
                     vm.requestTrash(path: rf.path, title: rf.name, bytes: rf.sizeBytes, immediateIfSafeCache: false)
                 }
                 .controlSize(.mini)
+                .fixedSize()
             }
 
             Button(action: { NSWorkspace.shared.selectFile(rf.path, inFileViewerRootedAtPath: "") }) {
@@ -922,6 +927,6 @@ struct StorageSurgeView: View {
         }
         .padding(.leading, indented ? 40 : 14)
         .padding(.trailing, 14)
-        .padding(.vertical, 8)
+        .padding(.vertical, 9)
     }
 }

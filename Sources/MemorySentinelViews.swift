@@ -261,11 +261,11 @@ struct SentinelPrescriptionDeckView: View {
     }
 
     private var consentedDeckBody: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 11) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
+                HStack(spacing: 12) {
                     deckHeaderTitleGroup
-                    Spacer(minLength: 8)
+                    Spacer(minLength: 16)
                     deckFocusAndHealActions
                 }
                 VStack(alignment: .leading, spacing: 8) {
@@ -304,16 +304,18 @@ struct SentinelPrescriptionDeckView: View {
                                 .resizable()
                                 .frame(width: 24, height: 24)
 
-                            VStack(alignment: .leading, spacing: 1.5) {
+                            VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(item.app.name)
                                         .font(.system(size: 12, weight: .semibold))
+                                        .lineLimit(1)
                                     Text(item.kind.badgeText)
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .foregroundStyle(item.kind.badgeColor)
                                         .padding(.horizontal, 5.5)
                                         .padding(.vertical, 1)
                                         .background(Capsule().fill(item.kind.badgeColor.opacity(0.14)))
+                                        .fixedSize()
                                 }
                                 Text(item.reason)
                                     .font(.system(size: 10.5))
@@ -321,30 +323,31 @@ struct SentinelPrescriptionDeckView: View {
                                     .lineLimit(2)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-
-                            Spacer(minLength: 8)
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                             Text(ByteFmt.compact(item.reclaimableBytes))
                                 .font(.system(size: 12, weight: .bold, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(item.kind.badgeColor)
+                                .frame(minWidth: 64, alignment: .trailing)
                                 .fixedSize()
 
-                            Button(item.isRendererOnlyRecycle ? L("仅回收渲染器", "Recycle Renderers") : L("定点处置", "Resolve")) {
-                                sentinel.healAnomaly(item)
+                            Button(action: { sentinel.healAnomaly(item) }) {
+                                Text(item.isRendererOnlyRecycle ? L("仅回收渲染器", "Recycle Renderers") : L("定点处置", "Resolve"))
+                                    .frame(minWidth: 78)
                             }
                             .buttonStyle(.bordered)
                             .controlSize(.mini)
                             .fixedSize()
                         }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
                         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.primary.opacity(0.025)))
                     }
                 }
             }
         }
-        .padding(14)
+        .padding(16)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(0.03)))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)

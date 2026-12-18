@@ -876,6 +876,7 @@ extension SmartCleanView {
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                     Spacer(minLength: 8)
 
@@ -951,6 +952,7 @@ extension SmartCleanView {
                                         .truncationMode(.middle)
                                 }
                             }
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                             Spacer(minLength: 8)
 
@@ -958,6 +960,7 @@ extension SmartCleanView {
                                 .font(.system(size: 12, weight: it.sizeBytes >= 209_715_200 ? .semibold : .medium, design: .rounded))
                                 .monospacedDigit()
                                 .foregroundStyle(it.sizeBytes >= 524_288_000 ? Color.orange : .secondary)
+                                .fixedSize()
 
                             if let tp = it.targetPath {
                                 Button(action: { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: tp) }) {
@@ -971,7 +974,7 @@ extension SmartCleanView {
                         }
                         .padding(.leading, 40)
                         .padding(.trailing, 14)
-                        .padding(.vertical, 8)
+                        .padding(.vertical, 9)
                         if idx < group.count - 1 { Divider().padding(.leading, 64) }
                     }
                 }

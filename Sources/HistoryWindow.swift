@@ -165,7 +165,7 @@ struct StorageHistoryView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 780, idealWidth: 880, minHeight: 520, idealHeight: 600)
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 

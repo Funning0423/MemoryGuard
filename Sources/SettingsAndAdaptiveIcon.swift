@@ -238,7 +238,7 @@ final class GitHubAutoUpdater: ObservableObject {
 }
 
 final class GuardPreferencesViewModel: ObservableObject {
-    @Published var guardEnabled: Bool = true
+    @Published var guardEnabled: Bool = false
     @Published var thresholdGB: Double = 6.0
     @Published var intervalSec: Int = 180
     @Published var notifyBanner: Bool = true
@@ -287,55 +287,33 @@ final class GuardPreferencesViewModel: ObservableObject {
 
     func applyGuardSettings(historyVM: HistoryViewModel) {
         guard !isApplying else { return }
+        let en = guardEnabled
+        if en && !GuardSummaryConfig.load().enabled && !HistoryViewModel.confirmCleanup(automatic: true) {
+            guardEnabled = false
+            return
+        }
         isApplying = true
         saveBannerText = nil
-
-        let fm = FileManager.default
-        try? fm.createDirectory(at: configDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let cfgURL = configDir.appendingPathComponent("guard_config.json")
-        var existing: [String: Any] = [:]
-        if let data = try? Data(contentsOf: cfgURL),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            existing = obj
-        }
-        existing["notify"] = notifyBanner
-        existing["language"] = AppLanguageManager.shared.mode.rawValue
-        existing.removeValue(forKey: "notify_on_clean")
-        if let out = try? JSONSerialization.data(withJSONObject: existing, options: [.prettyPrinted, .sortedKeys]) {
-            try? out.write(to: cfgURL, options: .atomic)
-        }
-
-        let script = CleanerScriptLocator.scriptPath
-        let langArg = AppLanguageManager.shared.effectiveLangCode
-        let en = guardEnabled
         let th = thresholdGB
-        let iv = intervalSec
-        let nbFlag = notifyBanner ? "--notify" : "--no-notify"
-
+        let langArg = AppLanguageManager.shared.effectiveLangCode
+        let args = en
+            ? ["install", "--threshold-gb", String(th), "--recover-gb", String(th + 0.5),
+               "--interval-sec", String(intervalSec), notifyBanner ? "--notify" : "--no-notify"]
+            : ["pause"]
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            if en {
-                proc.arguments = [
-                    script, "--lang", langArg, "guard", "install",
-                    "--threshold-gb", String(format: "%.1f", th),
-                    "--recover-gb", String(format: "%.1f", th + 0.5),
-                    "--interval-sec", "\(iv)",
-                    nbFlag
-                ]
-            } else {
-                proc.arguments = [script, "--lang", langArg, "guard", "pause"]
-            }
-            proc.standardOutput = FileHandle.nullDevice
-            proc.standardError = FileHandle.nullDevice
-            try? proc.run()
-            proc.waitUntilExit()
+            let success = HistoryViewModel.runCleaner(["--lang", langArg, "guard"] + args)
             DispatchQueue.main.async {
-                self?.isApplying = false
-                self?.saveBannerText = en
+                historyVM.reload()
+                guard let self else { return }
+                self.isApplying = false
+                self.reload()
+                guard success, self.guardEnabled == en else {
+                    self.saveBannerText = HistoryViewModel.commandFailure
+                    return
+                }
+                self.saveBannerText = en
                     ? String(format: L("✓ 已保存（< %.1f GB）", "✓ Saved (< %.1f GB)"), th)
                     : L("✓ 已暂停", "✓ Paused")
-                historyVM.reload()
             }
         }
     }
@@ -499,7 +477,7 @@ struct SettingsView: View {
 
     private var autoGuardSection: some View {
         settingGroup(L("自动清理", "Low-Disk Auto-Guard")) {
-            settingRow(L("低空间自动清理", "Low-Space Auto Clean"), note: L("被动触发机制：平时完全休眠，不占任何运行内存（0 MB 常驻）", "Passive gatekeeper: sleeps completely with 0 MB resident RAM until free disk drops below threshold")) {
+            settingRow(L("低空间自动清理", "Low-Space Auto Clean"), note: L("保存后生效。需系统 Python 3，开启后会添加后台任务并自动删除符合规则的缓存和日志。", "Save to apply. Requires system Python 3. Enabling adds a background job to delete eligible caches and logs.")) {
                 Toggle(L("低空间自动清理", "Low-Space Auto Clean"), isOn: $prefsVM.guardEnabled)
                     .labelsHidden()
                     .toggleStyle(.switch)
@@ -586,7 +564,7 @@ struct SettingsView: View {
             .padding(.vertical, 10)
 
             Divider()
-            settingRow(L("自动拦截无窗死循环进程", "Auto-Stop Stuck Headless Loops"), note: L("如「快捷指令」后台索引卡死高占 CPU 与内存时自动安全终止", "Automatically terminates stuck headless system indexers (e.g. Shortcuts spin-leaks)")) {
+            settingRow(L("自动拦截无窗死循环进程", "Auto-Stop Stuck Headless Loops"), note: L("「快捷指令」无窗口且持续高占用时可能终止其进程，中断正在执行的任务。", "May stop Shortcuts processes during sustained high usage without a visible window, interrupting active work.")) {
                 Toggle(L("自动拦截无窗死循环进程", "Auto-Stop Stuck Headless Loops"), isOn: $sentinel.autoHealStuckSystemIndexers)
                     .labelsHidden()
                     .toggleStyle(.switch)
@@ -703,7 +681,7 @@ extension SettingsView {
                     .frame(width: 280)
             }
             Divider()
-            settingRow(L("API Key（钥匙串加密）", "API Key (Keychain)"), note: L("留空时 100% 使用内置离线专家库；配置后点击「问 AI」仅发送脱敏进程路径与内存指标", "Leave blank for 100% offline diagnostics; when set, Ask AI sends only redacted process metadata over HTTPS")) {
+            settingRow(L("API Key（钥匙串加密）", "API Key (Keychain)"), note: L("配置外部接口后，「问 AI」会发送进程名、路径、进程与父进程 ID、内存和命令摘要，可能包含用户名或项目名。", "External AI requests may include names, paths, process and parent IDs, memory use and command summaries, including user or project names.")) {
                 SecureField(L("选填（加密保存于 macOS 钥匙串）", "Optional (stored in macOS Keychain)"), text: $aiAdvisor.apiKey)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))

@@ -141,12 +141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let defaults = UserDefaults.standard
-        let guardCfgPath = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/macos-cleaner-skill/guard_config.json").path
+        // Language settings can create guard_config.json before the first launch.
         let isFirstEverLaunch = !defaults.bool(forKey: "mg_has_completed_initial_launch")
-            && defaults.object(forKey: "mg_last_bundle_icon_theme") == nil
-            && defaults.object(forKey: "mg_last_update_check_ts") == nil
-            && !FileManager.default.fileExists(atPath: guardCfgPath)
         defaults.set(true, forKey: "mg_has_completed_initial_launch")
 
         if defaults.object(forKey: "showMenuBarExtra") == nil {
@@ -738,6 +734,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 enum StorageGuardAppMain {
     static func main() {
         let app = NSApplication.shared
+        if CommandLine.arguments.contains("--verify-installation") {
+            // Diagnostic launch without starting the watchdog, reading keychain items,
+            // changing preferences, or running the cleaner.
+            app.setActivationPolicy(.prohibited)
+            let bundle = Bundle.main
+            guard bundle.bundleIdentifier == "com.funning0423.memory-guard",
+                  let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                  ["AppIcon", "AppIconLight", "AppIconDark"].allSatisfy({ name in
+                      guard let url = bundle.url(forResource: name, withExtension: "icns") else { return false }
+                      return NSImage(contentsOf: url)?.isValid == true
+                  }),
+                  let cleaner = bundle.url(forResource: "mac_cleaner", withExtension: "py", subdirectory: "scripts"),
+                  FileManager.default.isReadableFile(atPath: cleaner.path),
+                  FileManager.default.isExecutableFile(atPath: CleanerScriptLocator.gateBinaryPath) else {
+                fputs("Memory Guard: incomplete installation.\n", stderr)
+                exit(1)
+            }
+            app.finishLaunching()
+            print("Memory Guard \(version) · AppKit and bundle resources OK")
+            return
+        }
         let delegate = AppDelegate()
         app.delegate = delegate
         app.run()

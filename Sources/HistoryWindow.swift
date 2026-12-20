@@ -36,25 +36,68 @@ final class HistoryViewModel: ObservableObject {
         }
     }
 
-    func updateAutoGuard(enabled: Bool, thresholdGB: Double) {
-        let script = CleanerScriptLocator.scriptPath
-        let langArg = AppLanguageManager.shared.effectiveLangCode
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            if enabled {
-                proc.arguments = [script, "--lang", langArg, "guard", "install", "--threshold-gb", String(format: "%.1f", thresholdGB), "--recover-gb", String(format: "%.1f", thresholdGB + 0.5)]
-            } else {
-                proc.arguments = [script, "--lang", langArg, "guard", "pause"]
-            }
-            var env = ProcessInfo.processInfo.environment
-            env["PATH"] = Self.safeSystemFirstPath
-            proc.environment = env
-            proc.standardOutput = FileHandle.nullDevice
-            proc.standardError = FileHandle.nullDevice
-            try? proc.run()
+    static func runCleaner(_ arguments: [String]) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        proc.arguments = [CleanerScriptLocator.scriptPath] + arguments
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = safeSystemFirstPath
+        proc.environment = env
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
             proc.waitUntilExit()
-            DispatchQueue.main.async { self?.reload() }
+            return proc.terminationReason == .exit && proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    static var commandFailure: String {
+        L("操作未完成。请检查系统 Python 3、磁盘空间和权限。",
+          "Could not complete the operation. Check system Python 3, disk space and permissions.")
+    }
+
+    static func confirmCleanup(automatic: Bool) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = automatic
+            ? L("开启低空间自动清理？", "Enable automatic cleanup?")
+            : L("立即清理缓存和日志？", "Clean caches and logs now?")
+        alert.informativeText = automatic
+            ? L("将添加后台任务。低于阈值时会自动永久删除符合规则的缓存和日志，不再逐次询问。不会清空废纸篓。",
+                "A background job will permanently delete eligible caches and logs below the threshold without asking again. Trash is excluded.")
+            : L("符合规则的缓存和日志将永久删除，不会清空废纸篓。若要逐项检查，请先使用智能清理。",
+                "Eligible caches and logs will be permanently deleted. Trash is excluded. Use Smart Clean to review individual items first.")
+        alert.addButton(withTitle: L("取消", "Cancel"))
+        alert.addButton(withTitle: automatic ? L("开启", "Enable") : L("清理", "Clean"))
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    private func showCommandFailure() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = Self.commandFailure
+        alert.runModal()
+    }
+
+    func updateAutoGuard(enabled: Bool, thresholdGB: Double) {
+        guard !isRunningClean else { return }
+        if enabled && !GuardSummaryConfig.load().enabled && !Self.confirmCleanup(automatic: true) { return }
+        isRunningClean = true
+        let langArg = AppLanguageManager.shared.effectiveLangCode
+        let args = enabled
+            ? ["install", "--threshold-gb", String(thresholdGB), "--recover-gb", String(thresholdGB + 0.5)]
+            : ["pause"]
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let success = Self.runCleaner(["--lang", langArg, "guard"] + args)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isRunningClean = false
+                self.reload()
+                if !success || self.guardCfg.enabled != enabled { self.showCommandFailure() }
+            }
         }
     }
 
@@ -63,24 +106,15 @@ final class HistoryViewModel: ObservableObject {
             NavigationState.shared.selectedTab = .smartClean
             return
         }
-        guard !isRunningClean else { return }
+        guard !isRunningClean, Self.confirmCleanup(automatic: false) else { return }
         isRunningClean = true
-        let script = CleanerScriptLocator.scriptPath
         let langArg = AppLanguageManager.shared.effectiveLangCode
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            proc.arguments = [script, "--lang", langArg, "quick-clean", "--min-mb", "10"]
-            var env = ProcessInfo.processInfo.environment
-            env["PATH"] = Self.safeSystemFirstPath
-            proc.environment = env
-            proc.standardOutput = FileHandle.nullDevice
-            proc.standardError = FileHandle.nullDevice
-            try? proc.run()
-            proc.waitUntilExit()
+            let success = Self.runCleaner(["--lang", langArg, "quick-clean", "--min-mb", "10"])
             DispatchQueue.main.async {
                 self?.isRunningClean = false
                 self?.reload()
+                if !success { self?.showCommandFailure() }
             }
         }
     }
@@ -97,19 +131,9 @@ final class HistoryViewModel: ObservableObject {
 
         lastAutoTriggerAttemptAt = now
         isRunningClean = true
-        let script = CleanerScriptLocator.scriptPath
         let langArg = AppLanguageManager.shared.effectiveLangCode
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-            proc.arguments = [script, "--lang", langArg, "guard", "check"]
-            var env = ProcessInfo.processInfo.environment
-            env["PATH"] = Self.safeSystemFirstPath
-            proc.environment = env
-            proc.standardOutput = FileHandle.nullDevice
-            proc.standardError = FileHandle.nullDevice
-            try? proc.run()
-            proc.waitUntilExit()
+            _ = Self.runCleaner(["--lang", langArg, "guard", "check"])
             DispatchQueue.main.async {
                 self?.isRunningClean = false
                 self?.reload()
@@ -121,24 +145,13 @@ final class HistoryViewModel: ObservableObject {
         guard !isRunningClean else { return }
         isRunningClean = true
         lastAutoTriggerAttemptAt = Date().timeIntervalSince1970
-        let script = CleanerScriptLocator.scriptPath
         let langArg = AppLanguageManager.shared.effectiveLangCode
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            for subcmd in ["reset", "check"] {
-                let proc = Process()
-                proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-                proc.arguments = [script, "--lang", langArg, "guard", subcmd]
-                var env = ProcessInfo.processInfo.environment
-                env["PATH"] = Self.safeSystemFirstPath
-                proc.environment = env
-                proc.standardOutput = FileHandle.nullDevice
-                proc.standardError = FileHandle.nullDevice
-                try? proc.run()
-                proc.waitUntilExit()
-            }
+            let success = ["reset", "check"].allSatisfy { Self.runCleaner(["--lang", langArg, "guard", $0]) }
             DispatchQueue.main.async {
                 self?.isRunningClean = false
                 self?.reload()
+                if !success { self?.showCommandFailure() }
             }
         }
     }
@@ -182,7 +195,7 @@ struct StorageHistoryView: View {
                         Text("Macintosh HD")
                             .font(.system(size: 15, weight: .semibold))
                         Menu {
-                            Button(vm.guardCfg.enabled ? L("暂停自动守护", "Pause Auto-Guard") : L("恢复自动守护", "Resume Auto-Guard")) {
+                            Button(vm.guardCfg.enabled ? L("暂停自动守护", "Pause Auto-Guard") : L("开启自动清理", "Enable Auto-Clean")) {
                                 vm.updateAutoGuard(enabled: !vm.guardCfg.enabled, thresholdGB: vm.guardCfg.thresholdGB)
                             }
                             if vm.guardCfg.isCircuitOpen || vm.guardCfg.cooldownRemainingMin > 0 {
@@ -195,6 +208,7 @@ struct StorageHistoryView: View {
                                 Button(String(format: L("触发水位：< %.0f GB%@", "Threshold: < %.0f GB%@"), gb, abs(vm.guardCfg.thresholdGB - gb) < 0.2 ? " ✓" : "")) {
                                     vm.updateAutoGuard(enabled: true, thresholdGB: gb)
                                 }
+                                .disabled(!vm.guardCfg.enabled)
                             }
                         } label: {
                             HStack(spacing: 5) {
@@ -202,7 +216,7 @@ struct StorageHistoryView: View {
                                     .fill(!vm.guardCfg.enabled ? Color.secondary : (vm.guardCfg.isCircuitOpen ? Color.orange : Color.green))
                                     .frame(width: 6.5, height: 6.5)
                                 Text(!vm.guardCfg.enabled
-                                     ? L("自动守护已暂停", "Auto-Guard Paused")
+                                     ? L("自动清理已关闭", "Auto-Clean Off")
                                      : (vm.guardCfg.isCircuitOpen
                                         ? L("无可清缓存 · 休眠 \(vm.guardCfg.circuitRemainingMin)m", "No cleanable cache · Snoozed \(vm.guardCfg.circuitRemainingMin)m")
                                         : String(format: L("自动守护 < %.1f GB", "Auto-Guard < %.1f GB"), vm.guardCfg.thresholdGB)))

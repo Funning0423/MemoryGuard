@@ -6,8 +6,12 @@ BUILD_DIR="$ROOT_DIR/build"
 APP_NAME="内存守护.app"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME"
 BUNDLE_ID="com.funning0423.memory-guard"
-VERSION="2.7.2"
-BUILD_NUM="272"
+VERSION="2.7.3"
+BUILD_NUM="273"
+MINIMUM_SYSTEM="14.0"
+ARCHS=("$(uname -m)")
+if [[ "${UNIVERSAL:-0}" == "1" ]]; then ARCHS=(arm64 x86_64); fi
+export MACOSX_DEPLOYMENT_TARGET="$MINIMUM_SYSTEM"
 
 echo "==> [1/5] Preparing clean build directory..."
 rm -rf "$BUILD_DIR"
@@ -78,7 +82,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
-    <string>14.0</string>
+    <string>${MINIMUM_SYSTEM}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
@@ -89,19 +93,27 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> [3/5] Compiling native C statvfs gatekeeper..."
-/usr/bin/clang -O2 -Wall -Wextra \
-    "$ROOT_DIR/Resources/scripts/disk_guard_gate.c" \
-    -o "$APP_BUNDLE/Contents/MacOS/disk_guard_gate"
-
-echo "==> [4/5] Compiling Swift 6 sources..."
-/usr/bin/swiftc -O -parse-as-library \
-    -framework AppKit \
-    -framework SwiftUI \
-    -framework SystemConfiguration \
-    -framework Security \
-    "$ROOT_DIR"/Sources/*.swift \
-    -o "$APP_BUNDLE/Contents/MacOS/MemoryGuard"
+cp "$ROOT_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE"
+echo "==> [3/5] Building native disk guard for ${ARCHS[*]}..."
+for arch in "${ARCHS[@]}"; do
+    /usr/bin/clang -target "$arch-apple-macosx$MINIMUM_SYSTEM" -O2 -Wall -Wextra \
+        "$ROOT_DIR/Resources/scripts/disk_guard_gate.c" -o "$BUILD_DIR/disk_guard_gate-$arch"
+done
+echo "==> [4/5] Compiling Swift sources for ${ARCHS[*]}..."
+for arch in "${ARCHS[@]}"; do
+    /usr/bin/swiftc -target "$arch-apple-macosx$MINIMUM_SYSTEM" \
+        -Osize -whole-module-optimization -num-threads 2 -parse-as-library \
+        -module-name MemoryGuard -file-prefix-map "$ROOT_DIR"=. \
+        -framework AppKit -framework SwiftUI -framework SystemConfiguration -framework Security \
+        "$ROOT_DIR"/Sources/*.swift -o "$BUILD_DIR/MemoryGuard-$arch"
+done
+for bin in disk_guard_gate MemoryGuard; do
+    /usr/bin/lipo -create "$BUILD_DIR/$bin-"* -output "$APP_BUNDLE/Contents/MacOS/$bin"
+    actual="$(/usr/bin/lipo -archs "$APP_BUNDLE/Contents/MacOS/$bin")"
+    for arch in "${ARCHS[@]}"; do
+        [[ " $actual " == *" $arch "* ]] || { echo "$bin missing $arch" >&2; exit 1; }
+    done
+done
 
 echo "==> [5/5] Inside-out signing & strict verification..."
 xattr -cr "$APP_BUNDLE" 2>/dev/null || true
@@ -114,10 +126,11 @@ echo "✓ Built & verified standalone bundle: $APP_BUNDLE"
 if [[ "${1:-}" == "--install" ]]; then
     TARGET_APP="/Applications/$APP_NAME"
     echo "==> Installing to $TARGET_APP ..."
-    pkill -x "MemoryGuard" 2>/dev/null || true
-    sleep 0.4
-    rm -rf "$TARGET_APP"
-    cp -R "$APP_BUNDLE" "$TARGET_APP"
+    if [[ -e "$TARGET_APP" || -L "$TARGET_APP" ]]; then
+        echo "An application already exists. Quit it and use Finder to replace it manually." >&2
+        exit 1
+    fi
+    /usr/bin/ditto "$APP_BUNDLE" "$TARGET_APP"
     /usr/bin/codesign --verify --deep --strict "$TARGET_APP"
     echo "✓ Installed & verified: $TARGET_APP"
 fi

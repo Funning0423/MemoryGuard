@@ -124,7 +124,7 @@ final class MemorySentinelEngine: ObservableObject {
     @Published var showTelemetryConsentSheet: Bool = false
     @Published var draftConsentChecked: Bool = false
 
-    @Published var autoHealStuckSystemIndexers: Bool = UserDefaults.standard.object(forKey: "mg_auto_heal_stuck_indexers") as? Bool ?? true {
+    @Published var autoHealStuckSystemIndexers: Bool = UserDefaults.standard.object(forKey: "mg_auto_heal_stuck_indexers") as? Bool ?? false {
         didSet { UserDefaults.standard.set(autoHealStuckSystemIndexers, forKey: "mg_auto_heal_stuck_indexers") }
     }
     @Published var swapAlertEnabled: Bool = UserDefaults.standard.object(forKey: "mg_swap_alert_enabled") as? Bool ?? true {
@@ -463,7 +463,7 @@ final class MemorySentinelEngine: ObservableObject {
     func evaluatePassiveBackgroundWatchdog(onBanner: @escaping (_ title: String, _ subtitle: String, _ isAlert: Bool) -> Void) {
         let consent = UserDefaults.standard.bool(forKey: "mg_telemetry_consent_granted")
         guard consent else { return }
-        let autoHeal = (UserDefaults.standard.object(forKey: "mg_auto_heal_stuck_indexers") as? Bool) ?? true
+        let autoHeal = (UserDefaults.standard.object(forKey: "mg_auto_heal_stuck_indexers") as? Bool) ?? false
         let swapOn = (UserDefaults.standard.object(forKey: "mg_swap_alert_enabled") as? Bool) ?? true
         let rawTh = UserDefaults.standard.double(forKey: "mg_swap_alert_gb")
         let swapThGB = rawTh >= 4.0 ? rawTh : 10.0

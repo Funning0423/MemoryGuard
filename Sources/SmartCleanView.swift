@@ -157,12 +157,14 @@ final class SmartCleanViewModel: ObservableObject {
         let langArg = AppLanguageManager.shared.effectiveLangCode
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let outData = Self.execPython(args: [sp, "--lang", langArg, "scan", "--categories", cats, "--min-mb", minMB, "--json"])
+            var validScan = false
             var parsed: [ScannedJunkItem] = []
             var autoSel: Set<String> = []
             var permSkipped = 0
             if let data = outData,
                let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let arr = obj["items"] as? [[String: Any]] {
+                validScan = true
                 permSkipped = (obj["permission_skipped_count"] as? NSNumber)?.intValue ?? 0
                 for it in arr {
                     let tier = (it["tier"] as? String) ?? "L2"
@@ -197,6 +199,7 @@ final class SmartCleanViewModel: ObservableObject {
                 return $0.title < $1.title
             }
             DispatchQueue.main.async {
+                self?.bannerNote = validScan ? nil : L("扫描未完成。请检查磁盘访问权限和系统 Python 3.9 或更高版本。", "Scan incomplete. Check disk permissions and system Python 3.9 or later.")
                 self?.items = parsed
                 self?.selectedIds = autoSel
                 self?.expandedCategories = []
@@ -270,6 +273,24 @@ final class SmartCleanViewModel: ObservableObject {
         withAnimation(.easeInOut(duration: 0.20)) {
             stage = .idle
             completionSummary = nil
+        }
+    }
+
+    private func cleanerFailed(_ onDone: @escaping () -> Void) {
+        procLock.lock()
+        activeProcess = nil
+        procLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.releaseSleepGuard()
+            self.stage = .idle
+            self.items = []
+            self.selectedIds = []
+            self.bannerNote = L("无法确认清理结果。请检查系统 Python 3 和访问权限，重新扫描后再试。", "Cleanup could not be verified. Check system Python 3 and permissions, then scan again.")
+            let quit = self.pendingQuitCallback
+            self.pendingQuitCallback = nil
+            onDone()
+            quit?()
         }
     }
 
@@ -363,7 +384,11 @@ final class SmartCleanViewModel: ObservableObject {
             let shouldAbortImmediately = self?.earlyStopRequested ?? false
             self?.procLock.unlock()
 
-            try? proc.run()
+            do { try proc.run() } catch {
+                errPipe.fileHandleForReading.readabilityHandler = nil
+                self?.cleanerFailed(onDone)
+                return
+            }
             if shouldAbortImmediately && proc.isRunning && proc.processIdentifier > 1 {
                 SafeProcessKiller.sendSignal(SIGTERM, to: proc.processIdentifier)
             }
@@ -379,8 +404,13 @@ final class SmartCleanViewModel: ObservableObject {
             var afterAvail: Int64 = DiskOverview.current().availableBytes
             var okCount = 0
             var wasCancelled = false
-            if !outData.isEmpty,
-               let obj = try? JSONSerialization.jsonObject(with: outData) as? [String: Any] {
+            guard proc.terminationStatus == 0,
+                  let obj = try? JSONSerialization.jsonObject(with: outData) as? [String: Any],
+                  obj["results"] is [[String: Any]] else {
+                self?.cleanerFailed(onDone)
+                return
+            }
+            do {
                 delta = (obj["delta_available_bytes"] as? NSNumber)?.int64Value ?? 0
                 if let aft = (obj["after_available_bytes"] as? NSNumber)?.int64Value { afterAvail = aft }
                 wasCancelled = (obj["cancelled"] as? Bool) ?? false
@@ -414,7 +444,7 @@ final class SmartCleanViewModel: ObservableObject {
                     freedBytes: delta,
                     estimatedProcessedBytes: finalProcBytes,
                     afterAvailableBytes: afterAvail,
-                    cleanedCount: max(okCount, wasCancelled ? self.currentItemIndex : orderedIds.count),
+                    cleanedCount: okCount,
                     totalRequestedCount: orderedIds.count,
                     wasStoppedEarly: wasCancelled
                 )
@@ -490,10 +520,10 @@ final class SmartCleanViewModel: ObservableObject {
         let outPipe = Pipe()
         proc.standardOutput = outPipe
         proc.standardError = FileHandle.nullDevice
-        try? proc.run()
+        do { try proc.run() } catch { return nil }
         let data = outPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
-        return data
+        return proc.terminationStatus == 0 ? data : nil
     }
 }
 
@@ -550,6 +580,14 @@ struct SmartCleanView: View {
                 )
             } else if vm.isScanning {
                 CleanRadarScanStageView()
+            } else if let note = vm.bannerNote {
+                VStack(spacing: 12) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(.largeTitle).foregroundStyle(Color.orange)
+                    Text(note).multilineTextAlignment(.center)
+                    Button(L("重新扫描", "Rescan")) { vm.runScan() }
+                }
+                .padding().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if vm.items.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "checkmark.seal.fill")
@@ -565,14 +603,6 @@ struct SmartCleanView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
-                        if let note = vm.bannerNote {
-                            Text("✓ \(note)")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(Color.green)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .background(RoundedRectangle(cornerRadius: 9).fill(Color.green.opacity(0.1)))
-                        }
                         if vm.permissionSkippedCount > 0 && !hideFDATip {
                             HStack(spacing: 8) {
                                 Image(systemName: "lock.shield")

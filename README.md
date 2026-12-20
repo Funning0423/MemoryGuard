@@ -2,7 +2,17 @@
 
 在菜单栏查看内存压力和实时网速，展开浏览器等多进程应用，找出占用较高的子进程。也可以查询进程用途，跟踪磁盘空间变化。
 
-[观看演示](https://funnyai.ggff.net/#memory) · [从源码构建](#build) · [非商用许可](LICENSE)
+[**下载 Mac 版 DMG**](https://github.com/Funning0423/MemoryGuard/releases/download/v2.7.3/MemoryGuard-2.7.3-macOS-universal.dmg) · [ZIP](https://github.com/Funning0423/MemoryGuard/releases/download/v2.7.3/MemoryGuard-2.7.3-macOS-universal.zip) · [发行记录](https://github.com/Funning0423/MemoryGuard/releases/latest) · [观看演示](https://funnyai.ggff.net/#memory) · [非商用许可](LICENSE)
+
+## 安装内存守护 2.7.3
+
+支持 **Apple 芯片和 Intel Mac**，系统要求 macOS 14 或更高版本。安装和查看内存、网速无需编译。磁盘清理和低空间守护功能另需可用的系统 Python 3.9 或更高版本。
+
+1. 下载 DMG 和同一发行版的 [SHA256SUMS.txt](https://github.com/Funning0423/MemoryGuard/releases/download/v2.7.3/SHA256SUMS.txt)。在下载目录运行 `shasum -a 256 MemoryGuard-2.7.3-macOS-universal.dmg`，核对对应文件的校验值。
+2. 如正在使用旧版本，请先退出。打开 DMG，把「内存守护」拖到「应用程序」，弹出磁盘映像。
+3. 从「应用程序」打开内存守护。第一次使用建议先查看占用。低空间自动清理和自动结束异常进程在新安装时默认关闭，更新会保留已有的明确设置。
+
+本版采用临时签名，未经 Apple 公证。校验值用于核对下载内容，不代表开发者身份。若系统阻止打开或校验值不符，请先停止安装并核实来源。也可以[查看构建方法](#build)。
 
 ## 先看占用，再决定怎么处理
 
@@ -22,7 +32,7 @@
 <a id="build"></a>
 ## 从源码构建 · Build & Install
 
-适用于 macOS 14.0 或更高版本。先安装 Xcode Command Line Tools，清理脚本需要 Python 3。主分支的版本号见 [构建脚本](scripts/build_app.sh)。[v2.5.0 发布页](https://github.com/Funning0423/MemoryGuard/releases/tag/v2.5.0) 提供的是该版本源码，没有预编译安装包。
+如果要自行修改代码，需安装支持 Swift 6 的 Xcode Command Line Tools。运行 `./scripts/package_release.sh` 可依次编译两个架构，验证最低系统版本，生成通用 DMG、ZIP 和校验文件到 `build/release/`。本机架构构建见下方。
 
 建议先在新的工作目录里构建和试用。脚本会重建仓库内的 `build/` 目录。
 
@@ -33,7 +43,7 @@ cd MemoryGuard
 open "./build/内存守护.app"
 ```
 
-如需安装到「应用程序」，请先确认旧版已退出，按需备份，再运行 `./scripts/build_app.sh --install`。该选项会终止已有的 MemoryGuard 进程，并替换 `/Applications/内存守护.app`。
+如需安装到「应用程序」，请先确认旧版已退出，按需备份，再运行 `./scripts/build_app.sh --install`。如果目标位置已有应用，该选项会停止，保留原来的版本。
 
 ---
 

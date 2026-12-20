@@ -1817,6 +1817,7 @@ def scan_system_and_media(
             items.append(
                 ScanItem(
                     id="sys_trash",
+                    quick_eligible=False,
                     category="system",
                     tier="L2",
                     title="User Trash (~/.Trash)",
@@ -2756,7 +2757,7 @@ def cmd_quick_clean(args: argparse.Namespace) -> int:
     One-click cleanup tailored to user's saved cleanup habit:
     - Scans caches, logs, browsers/Electron, IM (WeChat/Feishu/WeWork safe caches & logs),
       dev tools (npm/uv/pip/brew/Xcode DerivedData/Codex .tmp&cache/unreferenced Playwright revisions),
-      and system (Trash + >30d installers).
+      and system caches. Trash and downloaded installers require manual review.
     - Automatically executes eligible L1 + L2 items in permanent delete mode (--mode delete),
       including normal running-app caches, while STRICTLY:
         1) Skipping items with strict_running_guard=True when running (e.g. WeWork cefcache/Log if 企业微信 is open)
@@ -2837,8 +2838,7 @@ def cmd_quick_clean(args: argparse.Namespace) -> int:
             continue
 
         if it.target_path and it.action_type in ("path_contents", "path_item"):
-            is_trash_target = os.path.realpath(it.target_path) == str(TRASH_DIR)
-            forb, reason = is_forbidden_path(it.target_path, allow_trash_root=is_trash_target)
+            forb, reason = is_forbidden_path(it.target_path, allow_trash_root=False)
             if forb:
                 results.append({
                     "id": it.id,
@@ -2983,7 +2983,7 @@ def cmd_whitelist(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 
 DEFAULT_GUARD_CONFIG: Dict[str, object] = {
-    "enabled": True,
+    "enabled": False,
     "threshold_gb": 6.0,
     "recover_gb": 6.5,
     "min_mb": 10,
@@ -3002,14 +3002,21 @@ def load_guard_config() -> Dict[str, object]:
         try:
             raw = json.loads(GUARD_CONFIG_FILE.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                cfg.update(raw)
-        except Exception:
+                threshold = raw.get("threshold_gb", 6.0)
+                interval = raw.get("interval_sec", 180)
+                if (type(threshold) in (float, int) and 0 < threshold < 2 ** 33
+                        and type(interval) is int and interval > 0):
+                    cfg.update(raw)
+                    cfg["enabled"] = raw.get("enabled") is True
+        except (OSError, ValueError, RecursionError):
             pass
     return cfg
 
 
 def save_guard_config(cfg: Dict[str, object]) -> None:
-    atomic_write_text(GUARD_CONFIG_FILE, json.dumps(cfg, indent=2, ensure_ascii=False) + "\n")
+    data = json.dumps(cfg, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    if not atomic_write_text(GUARD_CONFIG_FILE, data, inplace_fallback=False):
+        raise OSError("Could not write automatic cleanup settings")
 
 
 def load_guard_state() -> Dict[str, object]:
@@ -3030,7 +3037,8 @@ def load_guard_state() -> Dict[str, object]:
 
 
 def save_guard_state(state: Dict[str, object]) -> None:
-    atomic_write_text(GUARD_STATE_FILE, json.dumps(state, indent=2, ensure_ascii=False) + "\n")
+    if not atomic_write_text(GUARD_STATE_FILE, json.dumps(state, indent=2, ensure_ascii=False) + "\n"):
+        raise OSError("Could not write automatic cleanup state")
 
 
 def send_macos_notification(title: str, subtitle: str, message: str, is_alert: bool = False) -> None:
@@ -3143,6 +3151,9 @@ def execute_auto_guard_check(
     threshold_override_gb: Optional[float] = None,
 ) -> Dict[str, object]:
     cfg = load_guard_config()
+    # A forced check may skip a threshold, but cannot grant permission.
+    if cfg.get("enabled") is not True:
+        return {"action": "guard_check", "status": "paused", "available_bytes": fast_available_bytes("/")}
     state = load_guard_state()
     now_epoch = int(time.time())
     now_iso = dt.datetime.now().isoformat(timespec="seconds")
@@ -3162,20 +3173,13 @@ def execute_auto_guard_check(
     last_after = int(state.get("last_after_bytes", 0))
     is_cb_active = bool(state.get("circuit_open")) and (now_epoch < int(state.get("circuit_until_epoch", 0)))
     dropped_sharply_in_cooldown = (not is_cb_active) and (last_after > 0) and ((last_after - before_avail) >= 1536 * 1024 * 1024)
-    gate_unmuted = cfg.get("enabled", True) and (not GUARD_MUTE_FILE.exists()) and (not is_cb_active)
+    gate_unmuted = cfg.get("enabled", False) and (not GUARD_MUTE_FILE.exists()) and (not is_cb_active)
     if not dry_run and (before_avail >= recover_bytes or gate_unmuted or dropped_sharply_in_cooldown):
         if state.get("circuit_open") or int(state.get("cooldown_until_epoch", 0)) > now_epoch:
             state["circuit_open"] = False
             state["circuit_until_epoch"] = 0
             state["circuit_reason"] = ""
             state["cooldown_until_epoch"] = 0
-
-    if not cfg.get("enabled", True) and not force:
-        state["last_status"] = "paused"
-        if not dry_run:
-            save_guard_state(state)
-            sync_guard_mute_file(cfg, state)
-        return {"action": "guard_check", "status": "paused", "available_bytes": before_avail, "threshold_bytes": threshold_bytes}
 
     if before_avail >= threshold_bytes and not force:
         state["last_status"] = "healthy"
@@ -3359,8 +3363,9 @@ def is_guard_agent_loaded() -> bool:
 
 def sync_guard_mute_file(cfg: Dict[str, object], state: Dict[str, object]) -> None:
     ensure_config_dir()
-    if not cfg.get("enabled", True):
-        atomic_write_text(GUARD_MUTE_FILE, "9999999999 0\n")
+    if not cfg.get("enabled", False):
+        if not atomic_write_text(GUARD_MUTE_FILE, "9999999999 0\n"):
+            raise OSError("Could not pause automatic cleanup")
         return
     cb_ep = int(state.get("circuit_until_epoch", 0)) if state.get("circuit_open") else 0
     cd_ep = int(state.get("cooldown_until_epoch", 0))
@@ -3373,11 +3378,12 @@ def sync_guard_mute_file(cfg: Dict[str, object], state: Dict[str, object]) -> No
         else:
             last_after = int(state.get("last_after_bytes", 0))
             retrigger_below = max(0, last_after - 1536 * 1024 * 1024) if last_after > 0 else 0
-        atomic_write_text(GUARD_MUTE_FILE, f"{until_ep} {retrigger_below}\n")
+        if not atomic_write_text(GUARD_MUTE_FILE, f"{until_ep} {retrigger_below}\n"):
+            raise OSError("Could not save automatic cleanup cooldown")
     elif GUARD_MUTE_FILE.exists() or GUARD_MUTE_FILE.is_symlink():
         try:
             GUARD_MUTE_FILE.unlink()
-        except OSError:
+        except FileNotFoundError:
             pass
 
 
@@ -3452,12 +3458,17 @@ def install_guard_launch_agent(cfg: Dict[str, object]) -> Tuple[bool, str]:
     rc, out, err = run_cmd_capture(["/bin/launchctl", "bootstrap", f"gui/{uid}", str(GUARD_PLIST_PATH)], timeout=8)
     if rc != 0:
         return False, err or out or f"launchctl bootstrap failed ({rc})"
+    if not is_guard_agent_loaded():
+        return False, "Background cleanup registration could not be verified"
     return True, f"Loaded {GUARD_PLIST_LABEL} (every {interval_sec}s via {probe_desc})"
 
 
 def uninstall_guard_launch_agent() -> Tuple[bool, str]:
     uid = os.getuid()
-    run_cmd_capture(["/bin/launchctl", "bootout", f"gui/{uid}/{GUARD_PLIST_LABEL}"], timeout=8)
+    if is_guard_agent_loaded():
+        rc, out, err = run_cmd_capture(["/bin/launchctl", "bootout", f"gui/{uid}/{GUARD_PLIST_LABEL}"], timeout=8)
+        if rc != 0 or is_guard_agent_loaded():
+            return False, err or out or "Background cleanup is still registered"
     if GUARD_PLIST_PATH.exists():
         GUARD_PLIST_PATH.unlink()
         return True, f"Unloaded and removed {GUARD_PLIST_PATH}"
@@ -3490,7 +3501,7 @@ def cmd_guard(args: argparse.Namespace) -> int:
         print("# macOS Low-Disk Auto-Guard Status")
         print(f"- **LaunchAgent**: `{'LOADED & ACTIVE' if loaded else 'NOT LOADED'}` (`{GUARD_PLIST_PATH}`)")
         print(f"- **Trigger Probe**: `{'Native C statvfs Micro-Gate (0 Python startup when >= threshold)' if GUARD_GATE_BIN.exists() else 'Python fast-path'}`")
-        print(f"- **Policy State**: `{'ENABLED' if cfg.get('enabled', True) else 'PAUSED'}`")
+        print(f"- **Policy State**: `{'ENABLED' if cfg.get('enabled', False) else 'PAUSED'}`")
         print(f"- **Current Available**: **{format_bytes(avail)}** (Trigger < **{cfg['threshold_gb']} GB** | Hysteresis Reset >= **{cfg['recover_gb']} GB**)")
         print(f"- **Check Interval**: `{cfg['interval_sec']}s` | **Cooldown**: `{cfg['cooldown_sec']}s` | **Container TCC Isolation**: `{'ON (Safe, no TCC popups)' if not cfg.get('include_containers') else 'OFF (Includes Containers)'}`")
         print(f"- **Circuit Breaker**: `{'OPEN (' + str(cb_rem // 60) + 'm left) — ' + str(state.get('circuit_reason', '')) if cb_rem > 0 else 'CLOSED (Normal)'}`")
@@ -3545,20 +3556,33 @@ def cmd_guard(args: argparse.Namespace) -> int:
             cfg["include_containers"] = bool(args.include_containers)
         if args.notify is not None:
             cfg["notify"] = bool(args.notify)
+        if not 0 < float(cfg["threshold_gb"]) < 2 ** 33:
+            raise ValueError("Invalid automatic cleanup threshold")
+        # RunAtLoad may run before bootstrap returns. Keep both triggers
+        # paused until installation and state persistence have succeeded.
+        cfg["enabled"] = False
+        save_guard_config(cfg)
+        sync_guard_mute_file(cfg, state)
+        ok, msg = install_guard_launch_agent(cfg)
+        if not ok:
+            print(f"ERROR: {msg}", file=sys.stderr)
+            return 1
         cfg["enabled"] = True
         state["circuit_open"] = False
         state["circuit_until_epoch"] = 0
         state["circuit_reason"] = ""
         state["cooldown_until_epoch"] = 0
-        save_guard_config(cfg)
         save_guard_state(state)
         sync_guard_mute_file(cfg, state)
-        ok, msg = install_guard_launch_agent(cfg)
-        print(f"{'OK' if ok else 'ERROR'}: {msg}")
+        save_guard_config(cfg)
+        print(f"OK: {msg}")
         print(f"Config saved to {GUARD_CONFIG_FILE} (threshold < {cfg['threshold_gb']} GB, recover >= {cfg['recover_gb']} GB)")
-        return 0 if ok else 1
+        return 0
 
     if act == "uninstall":
+        cfg["enabled"] = False
+        save_guard_config(cfg)
+        sync_guard_mute_file(cfg, state)
         ok, msg = uninstall_guard_launch_agent()
         print(msg)
         return 0 if ok else 1
@@ -3571,8 +3595,11 @@ def cmd_guard(args: argparse.Namespace) -> int:
             state["circuit_reason"] = ""
             state["cooldown_until_epoch"] = 0
             save_guard_state(state)
-        save_guard_config(cfg)
-        sync_guard_mute_file(cfg, state)
+            sync_guard_mute_file(cfg, state)
+            save_guard_config(cfg)
+        else:
+            save_guard_config(cfg)
+            sync_guard_mute_file(cfg, state)
         print(f"Auto-Guard {'RESUMED (enabled=True)' if cfg['enabled'] else 'PAUSED (enabled=False)'}.")
         return 0
 
@@ -3701,6 +3728,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     set_cli_language(getattr(args, "lang", None))
+    if args.func == cmd_guard:
+        try:
+            return int(args.func(args))
+        except (OSError, ValueError, TypeError, OverflowError) as exc:
+            print(f"Guard command failed: {exc}", file=sys.stderr)
+            return 1
     return int(args.func(args))
 
 

@@ -63,14 +63,25 @@ struct GuardSummaryConfig {
         let baseDir = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".config/macos-cleaner-skill")
         let cfgURL = baseDir.appendingPathComponent("guard_config.json")
-        var en = true
+        var en = false
         var th = 6.0
         var iv = 180
-        if let data = try? Data(contentsOf: cfgURL),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            en = (obj["enabled"] as? Bool) ?? true
-            th = (obj["threshold_gb"] as? NSNumber)?.doubleValue ?? 6.0
-            iv = (obj["interval_sec"] as? NSNumber)?.intValue ?? 180
+        if let data = try? Data(contentsOf: cfgURL) {
+            // JSONSerialization can bridge numeric 1 to Bool. Require a JSON boolean.
+            struct Policy: Decodable {
+                let enabled: Bool?
+                let threshold_gb: Double?
+                let interval_sec: Int?
+            }
+            if let policy = try? JSONDecoder().decode(Policy.self, from: data) {
+                let threshold = policy.threshold_gb ?? 6.0
+                let interval = policy.interval_sec ?? 180
+                if threshold > 0, threshold < Double(Int64.max) / 1_073_741_824, interval > 0 {
+                    en = policy.enabled == true
+                    th = threshold
+                    iv = interval
+                }
+            }
         }
 
         let muteURL = baseDir.appendingPathComponent("guard_mute_until")

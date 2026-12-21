@@ -6,8 +6,8 @@ BUILD_DIR="$ROOT_DIR/build"
 APP_NAME="内存守护.app"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME"
 BUNDLE_ID="com.funning0423.memory-guard"
-VERSION="2.7.3"
-BUILD_NUM="273"
+VERSION="2.7.4"
+BUILD_NUM="274"
 MINIMUM_SYSTEM="14.0"
 ARCHS=("$(uname -m)")
 if [[ "${UNIVERSAL:-0}" == "1" ]]; then ARCHS=(arm64 x86_64); fi

@@ -45,13 +45,24 @@ struct LaunchAgentEntry: Identifiable {
     }
 }
 
+enum PerformanceConfirmAction: Identifiable {
+    case trashAgent(LaunchAgentEntry)
+    case batchDisableIdle(Int)
+
+    var id: String {
+        switch self {
+        case .trashAgent(let ag): return "trash:\(ag.id)"
+        case .batchDisableIdle: return "batchDisableIdle"
+        }
+    }
+}
+
 final class PerformanceViewModel: ObservableObject {
     @Published var agents: [LaunchAgentEntry] = []
     @Published var filterMode: LaunchAgentFilterMode = .all
     @Published var searchText: String = ""
     @Published var expandedIds: Set<String> = []
-    @Published var pendingTrashAgent: LaunchAgentEntry? = nil
-    @Published var showBatchDisableIdleConfirm: Bool = false
+    @Published var confirmAction: PerformanceConfirmAction? = nil
     @Published var toastMessage: String? = nil
     @Published var runningTaskKey: String? = nil
 
@@ -341,25 +352,29 @@ struct PerformanceView: View {
             .padding(20)
         }
         .onAppear { if vm.agents.isEmpty { vm.loadLaunchAgents() } }
-        .alert(item: $vm.pendingTrashAgent) { target in
-            Alert(
-                title: Text(L("移除自启动项「\(target.guidance.friendlyTitle)」？", "Move \"\(target.guidance.friendlyTitle)\" Plist to Trash?")),
-                message: Text(L("将先安全卸载后台服务，再把配置文件（\(target.plistURL.lastPathComponent)）移入废纸篓。需要时可在废纸篓随时还原。",
-                                "Unloads the agent first and moves \(target.plistURL.lastPathComponent) to Trash (restorable anytime).")),
-                primaryButton: .destructive(Text(L("移至废纸篓", "Move to Trash"))) {
-                    vm.trashUserAgentPlist(target)
-                },
-                secondaryButton: .cancel(Text(L("取消", "Cancel")))
-            )
-        }
-        .alert(L("一键停用全部闲置登录脚本？", "Disable All Idle Login Scripts?"), isPresented: $vm.showBatchDisableIdleConfirm) {
-            Button(L("确认停用 (\(vm.loadedUserIdleScripts.count) 项)", "Disable (\(vm.loadedUserIdleScripts.count))"), role: .destructive) {
-                vm.batchDisableIdleUserScripts()
+        .alert(item: $vm.confirmAction) { action in
+            switch action {
+            case .trashAgent(let target):
+                return Alert(
+                    title: Text(L("移除自启动项「\(target.guidance.friendlyTitle)」？", "Move \"\(target.guidance.friendlyTitle)\" Plist to Trash?")),
+                    message: Text(L("将先安全卸载后台服务，再把配置文件（\(target.plistURL.lastPathComponent)）移入废纸篓。需要时可在废纸篓随时还原。",
+                                    "Unloads the agent first and moves \(target.plistURL.lastPathComponent) to Trash (restorable anytime).")),
+                    primaryButton: .destructive(Text(L("移至废纸篓", "Move to Trash"))) {
+                        vm.trashUserAgentPlist(target)
+                    },
+                    secondaryButton: .cancel(Text(L("取消", "Cancel")))
+                )
+            case .batchDisableIdle(let count):
+                return Alert(
+                    title: Text(L("一键停用全部闲置登录脚本？", "Disable All Idle Login Scripts?")),
+                    message: Text(L("仅停用已识别为历史一次性任务或路径失效的用户级自启项，保留所有正在运行的核心服务与配置文件（可随时重新启用）。",
+                                    "Only unloads idle one-off task scripts and broken plists under ~/Library/LaunchAgents. All active services and plist files remain intact.")),
+                    primaryButton: .destructive(Text(L("确认停用 (\(count) 项)", "Disable (\(count))"))) {
+                        vm.batchDisableIdleUserScripts()
+                    },
+                    secondaryButton: .cancel(Text(L("取消", "Cancel")))
+                )
             }
-            Button(L("取消", "Cancel"), role: .cancel) {}
-        } message: {
-            Text(L("仅停用已识别为历史一次性任务或路径失效的用户级自启项，保留所有正在运行的核心服务与配置文件（可随时重新启用）。",
-                    "Only unloads idle one-off task scripts and broken plists under ~/Library/LaunchAgents. All active services and plist files remain intact."))
         }
     }
 
@@ -464,7 +479,7 @@ struct PerformanceView: View {
             }
             if loadedIdle > 0 {
                 Button(L("一键停用闲置 (\(loadedIdle))", "Disable Idle (\(loadedIdle))")) {
-                    vm.showBatchDisableIdleConfirm = true
+                    vm.confirmAction = .batchDisableIdle(loadedIdle)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.orange)
@@ -603,7 +618,7 @@ struct PerformanceView: View {
                     .accessibilityLabel(L("在访达中定位 plist", "Reveal plist in Finder"))
 
                     if !ag.isSystemScope && !ag.isSelfGuard && (g.tier == .orphanOrBroken || g.tier == .idleScript || !ag.isLoaded) {
-                        Button(action: { vm.pendingTrashAgent = ag }) {
+                        Button(action: { vm.confirmAction = .trashAgent(ag) }) {
                             Image(systemName: "trash").font(.system(size: 11.5))
                         }
                         .buttonStyle(.plain)
@@ -642,7 +657,7 @@ struct PerformanceView: View {
                 }
                 if !ag.isSystemScope && !ag.isSelfGuard {
                     Divider()
-                    Button(role: .destructive) { vm.pendingTrashAgent = ag } label: {
+                    Button(role: .destructive) { vm.confirmAction = .trashAgent(ag) } label: {
                         Label(L("卸载并将 Plist 移至废纸篓…", "Unload & Move Plist to Trash…"), systemImage: "trash")
                     }
                 }
@@ -675,7 +690,7 @@ struct PerformanceView: View {
                 .controlSize(.mini)
 
                 if !ag.isSystemScope && !ag.isSelfGuard {
-                    Button(role: .destructive, action: { vm.pendingTrashAgent = ag }) {
+                    Button(role: .destructive, action: { vm.confirmAction = .trashAgent(ag) }) {
                         Text(L("卸载并移至废纸篓…", "Unload & Move to Trash…"))
                     }
                     .controlSize(.mini)

@@ -213,6 +213,18 @@ struct LibraryDirIndex {
     }
 }
 
+enum UninstallerConfirmAction: Identifiable {
+    case uninstall(InstalledAppBundle)
+    case slim(InstalledAppBundle)
+
+    var id: String {
+        switch self {
+        case .uninstall(let app): return "uninstall:\(app.id)"
+        case .slim(let app): return "slim:\(app.id)"
+        }
+    }
+}
+
 final class UninstallerViewModel: ObservableObject {
     @Published var apps: [InstalledAppBundle] = []
     @Published var searchText: String = ""
@@ -225,10 +237,13 @@ final class UninstallerViewModel: ObservableObject {
     @Published var checkedSubSizes: [String: Int64] = [:]
     @Published var isAutoSlimScanning: Bool = false
     @Published var isScanning: Bool = false
+    @Published var isRemoving: Bool = false
     @Published var needsFullDiskAccess: Bool = false
     @Published var statusBanner: String? = nil
-    @Published var confirmUninstallApp: InstalledAppBundle? = nil
-    @Published var confirmSlimApp: InstalledAppBundle? = nil
+    @Published var statusBannerIsError: Bool = false
+    @Published var statusBannerShowAppMgmtButton: Bool = false
+    @Published var statusBannerRevealURL: URL? = nil
+    @Published var confirmAction: UninstallerConfirmAction? = nil
 
     var totalAllRemnantsBytes: Int64 {
         var seen: Set<String> = []
@@ -257,13 +272,18 @@ final class UninstallerViewModel: ObservableObject {
         return filteredApps.first
     }
 
-    func selectApp(_ app: InstalledAppBundle) {
+    func selectApp(_ app: InstalledAppBundle, preserveBanner: Bool = false) {
         selectedAppId = app.id
         checkedRemnantPaths = Set(app.associatedPaths.filter { $0.defaultChecked }.map { $0.id })
         checkedSubPaths = []
         checkedSubSizes = [:]
         expandedDirPaths = []
-        statusBanner = nil
+        if !preserveBanner {
+            statusBanner = nil
+            statusBannerIsError = false
+            statusBannerShowAppMgmtButton = false
+            statusBannerRevealURL = nil
+        }
     }
 
     func selectedCleanTotalBytes(for app: InstalledAppBundle) -> Int64 {
@@ -322,6 +342,9 @@ final class UninstallerViewModel: ObservableObject {
         guard !isAutoSlimScanning else { return }
         isAutoSlimScanning = true
         statusBanner = nil
+        statusBannerIsError = false
+        statusBannerShowAppMgmtButton = false
+        statusBannerRevealURL = nil
         let targets = app.associatedPaths.filter { $0.sizeBytes >= 5_242_880 && isDirectoryURL($0.url) }
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -377,7 +400,7 @@ final class UninstallerViewModel: ObservableObject {
         }
     }
 
-    func scanInstalledApps() {
+    func scanInstalledApps(preserveBanner: Bool = false) {
         guard !isScanning else { return }
         isScanning = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -458,9 +481,9 @@ final class UninstallerViewModel: ObservableObject {
                 self?.apps = found
                 self?.needsFullDiskAccess = anyDenied
                 if let cur = self?.selectedAppId, let match = found.first(where: { $0.id == cur }) {
-                    self?.selectApp(match)
+                    self?.selectApp(match, preserveBanner: preserveBanner)
                 } else if let first = found.first {
-                    self?.selectApp(first)
+                    self?.selectApp(first, preserveBanner: preserveBanner)
                 }
                 self?.isScanning = false
             }
@@ -678,19 +701,67 @@ extension UninstallerViewModel {
         return results.sorted { $0.sizeBytes > $1.sizeBytes }
     }
 
+    private static func moveItemToTrashWithFallback(_ url: URL) -> (Bool, String?) {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: url.path) else {
+            return (true, nil)
+        }
+        do {
+            try fm.trashItem(at: url, resultingItemURL: nil)
+            if !fm.fileExists(atPath: url.path) {
+                return (true, nil)
+            }
+        } catch let fmError {
+            var recycleError: Error?
+            let sema = DispatchSemaphore(value: 0)
+            DispatchQueue.main.async {
+                NSWorkspace.shared.recycle([url]) { _, err in
+                    recycleError = err
+                    sema.signal()
+                }
+            }
+            let waitResult = sema.wait(timeout: .now() + 45)
+            if !fm.fileExists(atPath: url.path) {
+                return (true, nil)
+            }
+            if waitResult == .timedOut {
+                return (false, L("系统移入废纸篓确认超时", "Timed out waiting for system Trash confirmation"))
+            }
+            return (false, recycleError?.localizedDescription ?? fmError.localizedDescription)
+        }
+        return (false, L("系统阻止移除该文件", "System prevented removing this item"))
+    }
+
     func performRemoval(app: InstalledAppBundle, includeAppBundle: Bool, onComplete: @escaping () -> Void) {
+        guard !isRemoving else { return }
+        isRemoving = true
+        statusBanner = nil
+        statusBannerIsError = false
+        statusBannerShowAppMgmtButton = false
+        statusBannerRevealURL = nil
+
         let selectedAssoc = app.associatedPaths.filter { checkedRemnantPaths.contains($0.id) }
         let sortedSubs = Array(checkedSubPaths).sorted()
         let subSizesSnapshot = checkedSubSizes
-        if includeAppBundle && !app.bundleId.isEmpty && app.bundleId.lowercased() != "com.github.electron" {
-            for r in NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleId) {
-                _ = r.terminate()
-            }
+        let shouldTerminateRunning = includeAppBundle && !app.bundleId.isEmpty && app.bundleId.lowercased() != "com.github.electron"
+        let runningApps = shouldTerminateRunning
+            ? NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleId)
+            : []
+        for r in runningApps {
+            _ = r.terminate()
         }
         let uid = getuid()
         let home = FileManager.default.homeDirectoryForCurrentUser.path
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            if shouldTerminateRunning && !runningApps.isEmpty {
+                for _ in 0..<12 {
+                    let stillRunning = runningApps.contains { !$0.isTerminated }
+                    if !stillRunning { break }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+            }
+
             for item in selectedAssoc where item.isLaunchAgent && !item.url.path.hasPrefix("/Library/") {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
@@ -701,15 +772,21 @@ extension UninstallerViewModel {
                 proc.waitUntilExit()
             }
 
-            let fm = FileManager.default
             var movedCount = 0
             var movedBytes: Int64 = 0
+            var assocFailedCount = 0
+            var firstAssocError: String? = nil
+
             for item in selectedAssoc {
                 let p = item.url.path
                 if p == "\(home)/orca" || p.hasPrefix("\(home)/orca/") { continue }
-                if (try? fm.trashItem(at: item.url, resultingItemURL: nil)) != nil {
+                let (ok, errMsg) = Self.moveItemToTrashWithFallback(item.url)
+                if ok {
                     movedCount += 1
                     movedBytes += item.sizeBytes
+                } else {
+                    assocFailedCount += 1
+                    if firstAssocError == nil { firstAssocError = errMsg }
                 }
             }
 
@@ -718,15 +795,24 @@ extension UninstallerViewModel {
                 if sp == "\(home)/orca" || sp.hasPrefix("\(home)/orca/") { continue }
                 if trashedSubRoots.contains(where: { sp == $0 || sp.hasPrefix($0 + "/") }) { continue }
                 let u = URL(fileURLWithPath: sp)
-                if (try? fm.trashItem(at: u, resultingItemURL: nil)) != nil {
+                let (ok, errMsg) = Self.moveItemToTrashWithFallback(u)
+                if ok {
                     movedCount += 1
                     movedBytes += (subSizesSnapshot[sp] ?? 0)
                     trashedSubRoots.append(sp)
+                } else {
+                    assocFailedCount += 1
+                    if firstAssocError == nil { firstAssocError = errMsg }
                 }
             }
 
+            var appBundleRemoved = !includeAppBundle
+            var appBundleError: String? = nil
             if includeAppBundle {
-                if (try? fm.trashItem(at: app.appURL, resultingItemURL: nil)) != nil {
+                let (ok, errMsg) = Self.moveItemToTrashWithFallback(app.appURL)
+                appBundleRemoved = ok
+                appBundleError = errMsg
+                if ok {
                     movedCount += 1
                     movedBytes += app.appSizeBytes
                 }
@@ -734,15 +820,44 @@ extension UninstallerViewModel {
 
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                self.isRemoving = false
                 self.childrenCache.removeAll()
                 self.checkedSubPaths.removeAll()
-                self.statusBanner = includeAppBundle
-                    ? L("已将「\(app.name)」及 \(max(0, movedCount - 1)) 项关联数据移至废纸篓（共 \(ByteFmt.string(movedBytes))）",
-                        "Moved \"\(app.name)\" and \(max(0, movedCount - 1)) associated items to Trash (\(ByteFmt.string(movedBytes)))")
-                    : L("已安全清理「\(app.name)」勾选的 \(movedCount) 项冗余/关联子项至废纸篓（释放 \(ByteFmt.string(movedBytes))）",
-                        "Moved \(movedCount) selected items for \"\(app.name)\" to Trash (\(ByteFmt.string(movedBytes)) freed)")
+
+                if includeAppBundle && !appBundleRemoved {
+                    let reason = appBundleError ?? L("权限不足或文件正被系统保护", "Insufficient permissions or protected by macOS")
+                    self.statusBannerIsError = true
+                    self.statusBannerShowAppMgmtButton = true
+                    self.statusBannerRevealURL = app.appURL
+                    self.statusBanner = L(
+                        "未能卸载主程序包「\(app.name)」（\(reason)）。macOS 13+ 除「完全磁盘访问」外，还需在「系统设置 → 隐私与安全性 → 应用管理」中勾选「内存守护」，或直接点击右侧定位到访达后拖入废纸篓。",
+                        "Could not move \"\(app.name)\" to Trash (\(reason)). On macOS 13+, besides Full Disk Access, enable Memory Guard in System Settings → Privacy & Security → App Management, or reveal in Finder to drag it to Trash."
+                    )
+                } else if !includeAppBundle && movedCount == 0 && assocFailedCount > 0 {
+                    let reason = firstAssocError ?? L("权限不足或文件正被占用", "Insufficient permissions or item in use")
+                    self.statusBannerIsError = true
+                    self.statusBannerShowAppMgmtButton = true
+                    self.statusBannerRevealURL = app.appURL
+                    self.statusBanner = L(
+                        "未能清理所选关联项（\(assocFailedCount) 项失败：\(reason)）。请确认「应用管理」与「完全磁盘访问」权限均已开启。",
+                        "Failed to move \(assocFailedCount) selected item(s) to Trash (\(reason)). Check App Management and Full Disk Access permissions."
+                    )
+                } else {
+                    self.statusBannerIsError = false
+                    self.statusBannerShowAppMgmtButton = false
+                    self.statusBannerRevealURL = nil
+                    let skipSuffix = assocFailedCount > 0
+                        ? L("，另有 \(assocFailedCount) 项因权限限制已跳过", "; \(assocFailedCount) item(s) skipped due to permissions")
+                        : ""
+                    self.statusBanner = includeAppBundle
+                        ? L("已将「\(app.name)」及 \(max(0, movedCount - 1)) 项关联数据移至废纸篓（共 \(ByteFmt.string(movedBytes))\(skipSuffix)）",
+                            "Moved \"\(app.name)\" and \(max(0, movedCount - 1)) associated items to Trash (\(ByteFmt.string(movedBytes))\(skipSuffix))")
+                        : L("已安全清理「\(app.name)」勾选的 \(movedCount) 项冗余/关联子项至废纸篓（释放 \(ByteFmt.string(movedBytes))\(skipSuffix)）",
+                            "Moved \(movedCount) selected items for \"\(app.name)\" to Trash (\(ByteFmt.string(movedBytes)) freed\(skipSuffix))")
+                }
+
                 onComplete()
-                self.scanInstalledApps()
+                self.scanInstalledApps(preserveBanner: true)
             }
         }
     }
@@ -852,8 +967,56 @@ struct AppUninstallerView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 15) {
                         if let note = vm.statusBanner {
-                            Text("✓ \(note)").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.green)
-                                .padding(10).background(RoundedRectangle(cornerRadius: 9).fill(Color.green.opacity(0.1)))
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: vm.statusBannerIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(vm.statusBannerIsError ? Color.orange : Color.green)
+                                    .padding(.top, 1.5)
+                                Text(note)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(vm.statusBannerIsError ? Color.primary : Color.green)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 8)
+                                if vm.statusBannerShowAppMgmtButton {
+                                    HStack(spacing: 6) {
+                                        Button(L("打开应用管理授权…", "App Management…")) {
+                                            if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles") {
+                                                NSWorkspace.shared.open(u)
+                                            }
+                                        }
+                                        .controlSize(.mini)
+                                        .fixedSize()
+                                        if let revURL = vm.statusBannerRevealURL {
+                                            Button(L("在访达中定位", "Reveal")) {
+                                                NSWorkspace.shared.selectFile(revURL.path, inFileViewerRootedAtPath: "")
+                                            }
+                                            .controlSize(.mini)
+                                            .fixedSize()
+                                        }
+                                    }
+                                }
+                                Button(action: {
+                                    vm.statusBanner = nil
+                                    vm.statusBannerIsError = false
+                                    vm.statusBannerShowAppMgmtButton = false
+                                    vm.statusBannerRevealURL = nil
+                                }) {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9.5, weight: .bold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(L("关闭提示", "Dismiss"))
+                            }
+                            .padding(11)
+                            .background(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .fill(vm.statusBannerIsError ? Color.orange.opacity(0.11) : Color.green.opacity(0.1))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .strokeBorder(vm.statusBannerIsError ? Color.orange.opacity(0.32) : Color.green.opacity(0.22), lineWidth: 0.6)
+                            )
                         }
                         if vm.needsFullDiskAccess && !hideFDATip {
                             HStack(spacing: 8) {
@@ -1034,29 +1197,31 @@ struct AppUninstallerView: View {
             }
         }
         .onAppear { if vm.apps.isEmpty { vm.scanInstalledApps() } }
-        .alert(item: $vm.confirmUninstallApp) { target in
-            Alert(
-                title: Text(L("彻底卸载「\(target.name)」？", "Uninstall \"\(target.name)\"?")),
-                message: Text(L("将自动退出该应用，并把主程序包及勾选的关联数据安全移入废纸篓（需要时可在废纸篓随时放回）。",
-                                "Quits the app and moves its .app bundle plus checked associated items to Trash (restorable anytime).")),
-                primaryButton: .destructive(Text(L("移至废纸篓", "Move to Trash"))) {
-                    vm.performRemoval(app: target, includeAppBundle: true) { historyVM.reload() }
-                },
-                secondaryButton: .cancel(Text(L("取消", "Cancel")))
-            )
-        }
-        .alert(item: $vm.confirmSlimApp) { target in
-            let bytes = vm.selectedCleanTotalBytes(for: target)
-            let cnt = vm.checkedRemnantPaths.count + vm.checkedSubPaths.count
-            return Alert(
-                title: Text(L("清理「\(target.name)」已勾选的关联项？", "Clean Selected Items for \"\(target.name)\"?")),
-                message: Text(L("保留应用本体，仅将已勾选的 \(cnt) 项关联目录/子项（约 \(ByteFmt.string(bytes))）安全移至废纸篓。",
-                                "Keeps the app installed and moves \(cnt) selected associated items (~\(ByteFmt.string(bytes))) to Trash.")),
-                primaryButton: .destructive(Text(L("移至废纸篓", "Move to Trash"))) {
-                    vm.performRemoval(app: target, includeAppBundle: false) { historyVM.reload() }
-                },
-                secondaryButton: .cancel(Text(L("取消", "Cancel")))
-            )
+        .alert(item: $vm.confirmAction) { action in
+            switch action {
+            case .uninstall(let target):
+                return Alert(
+                    title: Text(L("彻底卸载「\(target.name)」？", "Uninstall \"\(target.name)\"?")),
+                    message: Text(L("将自动退出该应用，并把主程序包及勾选的关联数据安全移入废纸篓（需要时可在废纸篓随时放回）。",
+                                    "Quits the app and moves its .app bundle plus checked associated items to Trash (restorable anytime).")),
+                    primaryButton: .destructive(Text(L("移至废纸篓", "Move to Trash"))) {
+                        vm.performRemoval(app: target, includeAppBundle: true) { historyVM.reload() }
+                    },
+                    secondaryButton: .cancel(Text(L("取消", "Cancel")))
+                )
+            case .slim(let target):
+                let bytes = vm.selectedCleanTotalBytes(for: target)
+                let cnt = vm.checkedRemnantPaths.count + vm.checkedSubPaths.count
+                return Alert(
+                    title: Text(L("清理「\(target.name)」已勾选的关联项？", "Clean Selected Items for \"\(target.name)\"?")),
+                    message: Text(L("保留应用本体，仅将已勾选的 \(cnt) 项关联目录/子项（约 \(ByteFmt.string(bytes))）安全移至废纸篓。",
+                                    "Keeps the app installed and moves \(cnt) selected associated items (~\(ByteFmt.string(bytes))) to Trash.")),
+                    primaryButton: .destructive(Text(L("移至废纸篓", "Move to Trash"))) {
+                        vm.performRemoval(app: target, includeAppBundle: false) { historyVM.reload() }
+                    },
+                    secondaryButton: .cancel(Text(L("取消", "Cancel")))
+                )
+            }
         }
     }
 
@@ -1093,18 +1258,21 @@ struct AppUninstallerView: View {
         let cleanBytes = vm.selectedCleanTotalBytes(for: app)
         let hasAnyChecked = !vm.checkedRemnantPaths.isEmpty || !vm.checkedSubPaths.isEmpty
         return HStack(spacing: 8) {
-            Button(cleanBytes > 0 ? L("清理已勾选项 (\(ByteFmt.compact(cleanBytes)))", "Clean Selected (\(ByteFmt.compact(cleanBytes)))") : L("仅清理勾选项", "Clean Selected")) {
-                vm.confirmSlimApp = app
+            Button(vm.isRemoving
+                   ? L("正在清理…", "Cleaning…")
+                   : (cleanBytes > 0 ? L("清理已勾选项 (\(ByteFmt.compact(cleanBytes)))", "Clean Selected (\(ByteFmt.compact(cleanBytes)))") : L("仅清理勾选项", "Clean Selected"))) {
+                vm.confirmAction = .slim(app)
             }
             .fixedSize()
-            .disabled(!hasAnyChecked)
+            .disabled(!hasAnyChecked || vm.isRemoving)
 
-            Button(role: .destructive, action: { vm.confirmUninstallApp = app }) {
-                Text(L("彻底卸载（移至废纸篓）", "Uninstall (Trash)"))
+            Button(role: .destructive, action: { vm.confirmAction = .uninstall(app) }) {
+                Text(vm.isRemoving ? L("正在卸载…", "Uninstalling…") : L("彻底卸载（移至废纸篓）", "Uninstall (Trash)"))
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)
             .fixedSize()
+            .disabled(vm.isRemoving)
         }
     }
 
